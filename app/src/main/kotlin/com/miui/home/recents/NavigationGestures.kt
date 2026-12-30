@@ -28,6 +28,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import androidx.core.content.getSystemService
@@ -57,6 +58,32 @@ internal fun systemShadeVisible(flags: Long): Boolean {
 internal fun navLongPressDurationMs(actionId: String?): Long =
     if (actionId == "VoiceAssistantScreenRecognizer") 800L else 300L
 
+// Matches stock NavStubView.getHotSpaceHeight(): 25 dp with the gesture line, 20.5 dp when hidden.
+internal fun bottomGestureHeightPx(density: Float, lineHidden: Boolean): Float =
+    (if (lineHidden) 20.5f else 25f) * density
+
+// Restrict the native delay region to the centered gesture pill so MIUI IME bottom-bar buttons
+// on the left and right edges receive taps immediately while pill holds/swipes stay protected.
+internal fun gestureDelayBounds(
+    displayWidth: Int,
+    displayHeight: Int,
+    density: Float,
+    navBarBottomPx: Float,
+    lineWidthPx: Float,
+    lineHidden: Boolean,
+): FloatArray? {
+    if (lineHidden || displayWidth <= 0 || displayHeight <= 0) return null
+    val delayHeight = navBarBottomPx.takeIf { it > 0f }?.coerceIn(16f * density, 25f * density)
+        ?: (20f * density)
+    val pillWidth = lineWidthPx.takeIf { it > 0f } ?: (displayWidth * 0.33f)
+    val halfWidth = (pillWidth / 2f + 6f * density).coerceAtMost(displayWidth * 0.25f)
+    val centerX = displayWidth / 2f
+    val left = (centerX - halfWidth).coerceAtLeast(0f)
+    val right = (centerX + halfWidth).coerceAtMost(displayWidth.toFloat())
+    val top = (displayHeight - delayHeight).coerceAtLeast(0f)
+    return floatArrayOf(left, top, right, displayHeight.toFloat())
+}
+
 // The native input dispatcher retains this region after the previous Home
 // process has exited. An empty region returns the entire bar to SystemUI.
 private object GestureDelayRegion {
@@ -68,10 +95,14 @@ private object GestureDelayRegion {
         runCatching { manager?.javaClass?.getMethod("setDelayRegion", Integer.TYPE, float, float, float, float) }.getOrNull()
     }
 
-    fun set(displayId: Int, width: Int = 0, height: Int = 0, bottom: Float = 0f) {
+    fun set(displayId: Int, bounds: FloatArray? = null) {
         val method = update ?: return
+        val left = bounds?.get(0) ?: 0f
+        val top = bounds?.get(1) ?: 0f
+        val right = bounds?.get(2) ?: 0f
+        val bottom = bounds?.get(3) ?: 0f
         runCatching {
-            method.invoke(manager, displayId, 0f, (height - bottom).coerceAtLeast(0f), width.toFloat(), height.toFloat())
+            method.invoke(manager, displayId, left, top, right, bottom)
         }.onFailure { Log.w("HomeGestures", "Cannot synchronize navigation input region", it) }
     }
 }
@@ -301,6 +332,11 @@ class NavigationGestures(
                     }
                 }
             }
+            launch {
+                shortcuts.options.map { it.hidden to it.lineWidth }.distinctUntilChanged().collect {
+                    syncDelayRegion(shadeVisible)
+                }
+            }
             shortcuts.options.map { it.selected(NavTrigger.EDGE_HOLD)?.id }
                 .distinctUntilChanged().collect { shortcut ->
                     exclusions.update(gestureNavigation || shortcut != null)
@@ -323,11 +359,15 @@ class NavigationGestures(
     }
 
     private fun syncDelayRegion(expanded: Boolean) {
-        if (gestureNavigation && monitor != null && !expanded) {
-            GestureDelayRegion.set(Display.DEFAULT_DISPLAY, displayWidth, displayHeight, bottomGestureHeight)
-        } else {
-            GestureDelayRegion.set(Display.DEFAULT_DISPLAY)
-        }
+        val bounds = if (gestureNavigation && monitor != null && !expanded) {
+            val options = shortcuts.options.value
+            val navBottom = runCatching {
+                window.currentWindowMetrics.windowInsets
+                    .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom.toFloat()
+            }.getOrDefault(0f)
+            gestureDelayBounds(displayWidth, displayHeight, density, navBottom, options.lineWidth, options.hidden)
+        } else null
+        GestureDelayRegion.set(Display.DEFAULT_DISPLAY, bounds)
     }
 
     private fun releaseMonitor() {
@@ -422,7 +462,7 @@ class NavigationGestures(
         return AppGestureOwners.owner(task, large, service.home.gestureOwners.value)
     }
 
-    private val bottomGestureHeight get() = 32f * density
+    private val bottomGestureHeight get() = bottomGestureHeightPx(density, shortcuts.options.value.hidden)
 
     private fun begin(x: Float, y: Float): Edge {
         val side = 21 * density

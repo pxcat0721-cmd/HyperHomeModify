@@ -1753,6 +1753,39 @@ class WorkspaceTest {
     }
 
     @Test
+    fun gestureDelayBoundsKeepImeBottomButtonsClear() {
+        assertEquals(75f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = false), 0.01f)
+        assertEquals(61.5f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = true), 0.01f)
+
+        val bounds = com.miui.home.recents.gestureDelayBounds(
+            displayWidth = 1200,
+            displayHeight = 2670,
+            density = 3f,
+            navBarBottomPx = 60f,
+            lineWidthPx = 396f,
+            lineHidden = false,
+        )!!
+        assertEquals(384f, bounds[0], 0.01f)
+        assertEquals(2610f, bounds[1], 0.01f)
+        assertEquals(816f, bounds[2], 0.01f)
+        assertEquals(2670f, bounds[3], 0.01f)
+        // Left (78..246) and right (954..1122) MIUI IME bottom buttons stay outside the delay rect.
+        assertTrue(246f < bounds[0])
+        assertTrue(954f > bounds[2])
+
+        assertNull(
+            com.miui.home.recents.gestureDelayBounds(
+                displayWidth = 1200,
+                displayHeight = 2670,
+                density = 3f,
+                navBarBottomPx = 60f,
+                lineWidthPx = 396f,
+                lineHidden = true,
+            )
+        )
+    }
+
+    @Test
     fun iosRecentsDisablesOtherTuningsSupportsBlurTogglesAndTracksNeighborsOnSwipeHome() {
         val base = HomeState(Workspace(Grid(4, 6), listOf(1L), emptyList(), 1L))
             .setting(Preference.RECENTS_FLAT_SWIPE, "true")!!
