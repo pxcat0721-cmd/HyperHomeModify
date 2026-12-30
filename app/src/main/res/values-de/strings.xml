@@ -293,4 +293,7 @@
     <string name="stack_remove_title">Widget \"%1$s\" entfernen?</string>
     <string name="stack_remove_summary">Durch das Entfernen dieses Widgets werden keine Apps oder Daten gelöscht</string>
     <string name="setting_off">Aus</string>
+    <string name="home_switch_personal_assistant">-1-Bildschirm</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">Nichts</string>
 </resources>

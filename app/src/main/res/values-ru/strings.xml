@@ -296,4 +296,7 @@
     <string name="grid_dimensions">%1$d×%2$d</string>
     <string name="stack_remove_member">Удалить \"%1$s\"</string>
     <string name="setting_off">Откл.</string>
+    <string name="home_switch_personal_assistant">-1 экран</string>
+    <string name="personal_assistant_google">Рекомендации Google</string>
+    <string name="personal_assistant_none">Нет</string>
 </resources>

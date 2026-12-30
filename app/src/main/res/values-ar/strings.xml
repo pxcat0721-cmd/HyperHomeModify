@@ -298,4 +298,7 @@
     <string name="stack_remove_title">هل تريد إزالة أداة \"%1$s\"؟</string>
     <string name="stack_remove_summary">لن تؤدي إزالة هذه الأداة إلى حذف أي تطبيقات أو بيانات</string>
     <string name="setting_off">متوقف</string>
+    <string name="home_switch_personal_assistant">الشاشة -1</string>
+    <string name="personal_assistant_google">اقتراحات من Google</string>
+    <string name="personal_assistant_none">لا شيء</string>
 </resources>

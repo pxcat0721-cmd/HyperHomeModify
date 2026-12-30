@@ -297,4 +297,7 @@
     <string name="stack_remove_title">Supprimer le widget \"%1$s\" ?</string>
     <string name="stack_remove_summary">La suppression de ce widget ne supprimera aucune application ni aucune donnée</string>
     <string name="setting_off">Désactivé</string>
+    <string name="home_switch_personal_assistant">-1 écran</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">Aucun</string>
 </resources>

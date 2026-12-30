@@ -20,6 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.miui.home.BuildConfig
 import com.miui.home.R
@@ -45,14 +48,23 @@ import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private const val SWITCH_PA_KEY = "switch_personal_assistant"
+private const val PA_MIUI = "personal_assistant_miui"
+private const val PA_GOOGLE = "personal_assistant_google"
+private const val PA_NONE = "personal_assistant_none"
 
 class MiuiHomeSettingActivity : SettingsScreen(R.string.home)
 class AboutActivity : SettingsScreen(R.string.about)
 class IconCustomizeActivity : SettingsScreen(R.string.icon_style)
 class SearchSettingsActivity : SettingsScreen(R.string.search_settings)
+class LauncherPersonalAssistantSettingActivity : SettingsScreen(R.string.home_switch_personal_assistant)
+class DockSettingsActivity : SettingsScreen(R.string.dock_bar)
+class CustomLayoutSettingsActivity : SettingsScreen(R.string.custom_layout)
 class AllAppsSettingsActivity : SettingsScreen(R.string.mode)
 class AllHideAppActivity : SettingsScreen(R.string.hidden_apps)
 class AllDeleteAppActivity : SettingsScreen(R.string.restore_apps)
@@ -120,8 +132,6 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
         var removeShortcut by remember { mutableStateOf<AppEntry?>(null) }
         val groups = if (titleId == R.string.drawer_cats) drawerCategories(catalog) else emptyList()
         var privacy by rememberSaveable { mutableStateOf(false) }
-        var dockSettings by rememberSaveable { mutableStateOf(false) }
-        var customLayout by rememberSaveable { mutableStateOf(false) }
         fun openPrivacy() {
             val target = privacySettings()
             if (target == null) privacy = true else launchSettings(target)
@@ -130,20 +140,6 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             BackHandler { privacy = false }
             SettingsScaffold(stringResource(R.string.blur_preview), { privacy = false }) {
                 privacyApps(state, catalog)
-            }
-            return
-        }
-        if (dockSettings) {
-            BackHandler { dockSettings = false }
-            SettingsScaffold(stringResource(R.string.dock_bar), { dockSettings = false }) {
-                item { DockSettings(state, catalog) }
-            }
-            return
-        }
-        if (customLayout) {
-            BackHandler { customLayout = false }
-            SettingsScaffold(stringResource(R.string.custom_layout), { customLayout = false }) {
-                layoutSettings(state, singleLineMargin)
             }
             return
         }
@@ -209,11 +205,14 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             }) { category = null }
         }) {
             when (titleId) {
-                R.string.home -> homeSettings(state, ::openPrivacy, { dockSettings = true }, { customLayout = true })
+                R.string.home -> homeSettings(state, ::openPrivacy)
                 R.string.mode -> modeSettings(state, drawerOnly, nextMode ?: state.mode,
                     open = { action -> drawerPage.launch(Intent("$packageName.action.$action").setPackage(packageName)) },
                     select = { nextMode = it })
                 R.string.search_settings -> item { SearchStyle(state) }
+                R.string.home_switch_personal_assistant -> personalAssistantSettings(state)
+                R.string.dock_bar -> item { DockSettings(state, catalog) }
+                R.string.custom_layout -> layoutSettings(state, singleLineMargin)
                 R.string.icon_style -> {
                     if (!tablet || iconColors == null) item { IconStyle(state, catalog) }
                     if (iconColors != null) settingsCard { iconColors.Preference() }
@@ -242,7 +241,7 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                     }
                 }
                 R.string.recents_style -> {
-                    item {
+                    if (tablet || !state.iosRecents) item {
                         val styles = if (tablet) Preference.tabletTaskStyles else Preference.taskStyles
                         StylePreviews(Preference.RECENTS, styles, state.get(Preference.RECENTS), tablet = tablet) {
                             home.set(Preference.RECENTS, it)
@@ -284,7 +283,7 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
     protected open fun AdditionalSettings(state: HomeState, catalog: Catalog) = Unit
 
     private fun LazyListScope.homeSettings(
-        state: HomeState, openPrivacy: () -> Unit, openDock: () -> Unit, openLayout: () -> Unit,
+        state: HomeState, openPrivacy: () -> Unit,
     ) {
         settingsCard(R.string.home_settings) {
             if (!state.laptop) PreferenceRow(stringResource(R.string.mode), settingLabel(Preference.MODE, state.mode)) {
@@ -323,11 +322,11 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                     PreferenceRow(
                         stringResource(R.string.custom_layout),
                         settingLabel(Preference.GRID, state.get(Preference.GRID)),
-                    ) { openLayout() }
+                    ) { route(CustomLayoutSettingsActivity::class.java) }
                     PreferenceRow(
                         stringResource(R.string.dock_bar),
                         stringResource(if (state.dockBar) R.string.on else R.string.off),
-                    ) { openDock() }
+                    ) { route(DockSettingsActivity::class.java) }
                 }
             }
         }
@@ -344,7 +343,9 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                     onClick = openPrivacy,
                 )
             } else {
-                PreferenceRow(stringResource(R.string.recents_style), settingLabel(Preference.RECENTS, state.get(Preference.RECENTS))) {
+                val recentsLabel = if (state.iosRecents) stringResource(R.string.recents_ios_style)
+                    else settingLabel(Preference.RECENTS, state.get(Preference.RECENTS))
+                PreferenceRow(stringResource(R.string.recents_style), recentsLabel) {
                     launchSettings(Intent("${packageName}.recents.task_stack_view_layout_style").setPackage(packageName))
                 }
             }
@@ -398,6 +399,72 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             }
         } else if (BuildConfig.FLAVOR == "standalone") settingsCard {
             Choice(state, Preference.UP, R.string.up)
+        }
+    }
+
+    private fun LazyListScope.personalAssistantSettings(state: HomeState) {
+        item {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            var revision by remember { mutableIntStateOf(0) }
+            DisposableEffect(lifecycle) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) revision++
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            val hasGoogle = remember(revision) {
+                internationalBuild && runCatching {
+                    packageManager.getApplicationInfo("com.google.android.googlequicksearchbox", 0).enabled
+                }.getOrDefault(false)
+            }
+            val selected = remember(revision, state.enabled(Preference.ASSISTANT), hasGoogle) {
+                if (!state.enabled(Preference.ASSISTANT)) PA_NONE
+                else {
+                    val saved = runCatching {
+                        Settings.System.getString(contentResolver, SWITCH_PA_KEY)
+                    }.getOrNull()
+                    when {
+                        saved == PA_NONE -> PA_NONE
+                        saved == PA_GOOGLE && hasGoogle -> PA_GOOGLE
+                        else -> PA_MIUI
+                    }
+                }
+            }
+            fun choose(choice: String) {
+                val enabled = choice != PA_NONE
+                if (BuildConfig.FLAVOR == "system") {
+                    runCatching { Settings.System.putString(contentResolver, SWITCH_PA_KEY, choice) }
+                        .onFailure { home.toast(R.string.save_failed) }
+                }
+                home.set(Preference.ASSISTANT, enabled.toString())
+                revision++
+            }
+            val options = buildList {
+                add(PA_MIUI to R.string.personal_assistant)
+                if (hasGoogle) add(PA_GOOGLE to R.string.personal_assistant_google)
+                add(PA_NONE to R.string.personal_assistant_none)
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PreferencesGroup {
+                    for ((value, label) in options) {
+                        RadioButtonPreference(
+                            title = stringResource(label),
+                            selected = selected == value,
+                            onClick = { choose(value) },
+                        )
+                    }
+                }
+                val external = if (BuildConfig.FLAVOR == "system" && selected == PA_MIUI) assistantSettings() else null
+                if (external != null) {
+                    PreferencesGroup {
+                        ArrowPreference(
+                            title = stringResource(R.string.personal_assistant),
+                            onClick = { launchSettings(external) },
+                        )
+                    }
+                }
+            }
         }
     }
 

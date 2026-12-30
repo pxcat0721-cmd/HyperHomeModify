@@ -570,10 +570,13 @@ internal fun SystemMamlWidget(
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val systemUiFlags by context.home.systemUiFlags.collectAsStateWithLifecycle()
     val page = if (item.onDesktop) item.cell.screen else {
         ui.launcherState.workspace.items.firstOrNull { it.id == item.cell.container }?.cell?.screen
     }
-    val active = pageVisible && lifecycle.isAtLeast(Lifecycle.State.STARTED) && (preview != null || page == ui.activePage)
+    val shadeExpanded = preview == null && com.miui.home.recents.systemShadeVisible(systemUiFlags)
+    val active = pageVisible && !shadeExpanded && lifecycle.isAtLeast(Lifecycle.State.STARTED) &&
+        (preview != null || page == ui.activePage)
     val interactive = active && preview == null && !ui.editing && !ui.inModal && ui.draggingId == null
     val light = LocalHomeInk.current == Color.Black
     val clockRevision = item.gadget?.clockSize?.let { gadgetClockRevision(it) }

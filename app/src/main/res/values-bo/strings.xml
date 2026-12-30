@@ -302,4 +302,7 @@
     <string name="folder_microsoft">Microsoft</string>
     <string name="grid_dimensions">%1$dསྒྱུར་%2$d</string>
     <string name="setting_off">ཁ་རྒྱོབ།</string>
+    <string name="home_switch_personal_assistant">ངོས་འཕར་མ་འདེམ་པ།</string>
+    <string name="personal_assistant_google">googleའཚོལ་སྙེག</string>
+    <string name="personal_assistant_none">ངོས་འཕར་མ་ཁ་རྒྱག་པ།</string>
 </resources>

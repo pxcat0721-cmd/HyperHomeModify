@@ -39,8 +39,8 @@ android {
         applicationId = "com.miui.home"
         minSdk = 35
         targetSdk = 36
-        versionCode = providers.gradleProperty("home.versionCode").orNull?.toInt() ?: 801031383
-        versionName = "8.01.03.1383-open"
+        versionCode = providers.gradleProperty("home.versionCode").orNull?.toInt() ?: 801031675
+        versionName = "8.01.03.1675-open"
     }
 
     flavorDimensions += "installation"

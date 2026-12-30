@@ -292,4 +292,7 @@
     <string name="stack_remove_member">Remover %1$s</string>
     <string name="stack_remove_summary">A remoção deste widget não excluirá nenhum app ou dado</string>
     <string name="setting_off">Desativado</string>
+    <string name="home_switch_personal_assistant">Tela -1</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">Nenhum</string>
 </resources>

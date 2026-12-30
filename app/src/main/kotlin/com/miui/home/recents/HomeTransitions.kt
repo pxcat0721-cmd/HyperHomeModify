@@ -29,6 +29,7 @@ import com.miui.home.HomeApplication
 import com.miui.home.launcher.Launcher
 import com.miui.home.launcher.WidgetSnapshot
 import com.miui.home.model.AppEntry
+import com.miui.home.model.isLauncherTablet
 import kotlin.math.roundToInt
 
 class HomeTransitions(private val app: HomeApplication) {
@@ -468,7 +469,9 @@ class HomeTransitions(private val app: HomeApplication) {
                 target = window
                 desktop = home
                 active[token] = this
-                val spring = TransitionMotion(opening, (icon?.exactCenterY() ?: homeScreen.exactCenterY()) / homeScreen.height())
+                val iosDeck = fromTask && !app.isLauncherTablet() && app.state.value?.iosRecents == true
+                val spring = TransitionMotion(opening, (icon?.exactCenterY() ?: homeScreen.exactCenterY()) / homeScreen.height(),
+                    ios = iosDeck, fromTask = fromTask)
                 val speed = app.state.value?.durationScale ?: 1f
                 val tx = SurfaceControl.Transaction()
                 transaction = tx
@@ -611,6 +614,7 @@ class HomeTransitions(private val app: HomeApplication) {
             animator.removeAllUpdateListeners()
             animator.cancel()
             rotatingIcon?.release(transaction)
+            if (opening && fromTask) app.overviewMotion.finishTaskLaunch(taskId)
             if (!retainIcon) motion.clear(this)
             app.systemUi.finishReturn(statusTarget)
             handler.removeCallbacks(timeout)

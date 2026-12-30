@@ -128,7 +128,13 @@ internal fun StylePreviews(
                         }
                         if (animation != null) {
                             MotionIllustration(animation, surface) {
-                                Miniature(key, option, backOnRight, surface)
+                                if (option == "elderlyMan") {
+                                    Illustration("jeejen_mode_icon.svg", surface, if (tablet) 900 else 432) {
+                                        Miniature(key, option, backOnRight, surface)
+                                    }
+                                } else {
+                                    Miniature(key, option, backOnRight, surface)
+                                }
                             }
                         } else {
                             val file = when {

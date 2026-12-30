@@ -24,7 +24,8 @@ class SettingsSearchProvider : HomeProvider() {
                 .add("intentTargetPackage", app.packageName).add("intentAction", app.packageName + action)
         }
         add(R.string.home_settings)
-        add(R.string.personal_assistant)
+        add(R.string.personal_assistant, ".action.LAUNCHER_PERSONAL_ASSISTANT_SETTING", null,
+            R.string.home_switch_personal_assistant)
         add(R.string.fill_gaps)
         add(R.string.down)
         add(R.string.lock_full)

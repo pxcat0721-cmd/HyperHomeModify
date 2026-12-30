@@ -296,4 +296,7 @@
     <string name="grid_dimensions">%1$d×%2$d</string>
     <string name="stack_remove_member">%1$s ಅನ್ನು ತೆಗೆದುಹಾಕಿ</string>
     <string name="setting_off">ಆಫ್</string>
+    <string name="home_switch_personal_assistant">-1 ಸ್ಕ್ರೀನ್‌</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">ಇಲ್ಲ</string>
 </resources>

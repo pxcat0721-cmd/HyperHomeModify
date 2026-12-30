@@ -28,6 +28,9 @@ object Preference {
     const val EFFECT = "screen_transition"
     const val SCALE = "iconCurrentScale"
     const val RECENTS = "recents_layout_style"
+    const val RECENTS_IOS_STYLE = "recents_ios_style"
+    const val RECENTS_IOS_ICON_BLUR = "recents_ios_icon_blur"
+    const val RECENTS_IOS_CARD_BLUR = "recents_ios_card_blur"
     const val RECENTS_CARD_BLUR = "recents_card_blur"
     const val RECENTS_FLAT_SWIPE = "recents_flat_swipe"
     const val RECENTS_FREE_SCROLL = "recents_free_scroll"
@@ -99,6 +102,7 @@ object Preference {
         COLOR_FILTER to false, COLOR_ANIMATION to false,
         BADGES to true, AUTO_SEARCH to false, MEMORY to false, DOCK_ASSISTANT to true, DOCK_SEARCH to true,
         DOCK_BAR to false,
+        RECENTS_IOS_STYLE to false, RECENTS_IOS_ICON_BLUR to false, RECENTS_IOS_CARD_BLUR to false,
         RECENTS_CARD_BLUR to false, RECENTS_FLAT_SWIPE to false, RECENTS_FREE_SCROLL to false,
         RECENTS_CENTER_FIRST to false, RECENTS_TITLE_CENTER to false, RECENTS_HIDE_CLEAR to false,
         RECENTS_HIDE_STATUS_BAR to true, RECENTS_HIDE_STATUS_INSTANT to false,
@@ -156,6 +160,9 @@ data class LayoutTune(
 }
 
 data class RecentsTune(
+    val iosStyle: Boolean = false,
+    val iosIconBlur: Boolean = false,
+    val iosCardBlur: Boolean = false,
     val cardBlur: Boolean = false,
     val flatSwipe: Boolean = false,
     val freeScroll: Boolean = false,
@@ -232,6 +239,7 @@ data class HomeState(
     val simple get() = mode == "elderlyMan"
     val locked get() = enabled(Preference.LOCK)
     val dockBar get() = enabled(Preference.DOCK_BAR)
+    val iosRecents get() = enabled(Preference.RECENTS_IOS_STYLE)
     val dockBarHeight get() = floatSetting(Preference.DOCK_BAR_HEIGHT)
     val dockBarWidth get() = floatSetting(Preference.DOCK_BAR_WIDTH)
     val dockBarOffset get() = floatSetting(Preference.DOCK_BAR_OFFSET)
@@ -250,32 +258,41 @@ data class HomeState(
         return get(key).toFloatOrNull()?.coerceIn(range.start, range.endInclusive) ?: fallback
     }
 
-    val recentsTune: RecentsTune get() = RecentsTune(
-        cardBlur = enabled(Preference.RECENTS_CARD_BLUR),
-        flatSwipe = enabled(Preference.RECENTS_FLAT_SWIPE),
-        freeScroll = enabled(Preference.RECENTS_FREE_SCROLL),
-        centerFirst = enabled(Preference.RECENTS_CENTER_FIRST),
-        scrollHaptic = get(Preference.RECENTS_SCROLL_HAPTIC),
-        titlePaddingDp = floatSetting(Preference.RECENTS_TITLE_PADDING),
-        titleCenter = enabled(Preference.RECENTS_TITLE_CENTER),
-        cardRadiusDp = floatSetting(Preference.RECENTS_CARD_RADIUS),
-        cardScale = floatSetting(Preference.RECENTS_CARD_SCALE),
-        cardScaleLand = floatSetting(Preference.RECENTS_CARD_SCALE_LAND),
-        cardScaleDelta = floatSetting(Preference.RECENTS_CARD_SCALE_DELTA),
-        alphaThreshold = floatSetting(Preference.RECENTS_ALPHA_THRESHOLD),
-        alphaRate = floatSetting(Preference.RECENTS_ALPHA_RATE),
-        dimThreshold = floatSetting(Preference.RECENTS_DIM_THRESHOLD),
-        dimRate = floatSetting(Preference.RECENTS_DIM_RATE),
-        dimMax = floatSetting(Preference.RECENTS_DIM_MAX),
-        shadowThreshold = floatSetting(Preference.RECENTS_SHADOW_THRESHOLD),
-        shadowRate = floatSetting(Preference.RECENTS_SHADOW_RATE),
-        cardOffsetYDp = floatSetting(Preference.RECENTS_CARD_OFFSET_Y),
-        hideClear = enabled(Preference.RECENTS_HIDE_CLEAR),
-        clearAlpha = floatSetting(Preference.RECENTS_CLEAR_ALPHA),
-        clearBottomDp = floatSetting(Preference.RECENTS_CLEAR_BOTTOM),
-        hideStatusBar = enabled(Preference.RECENTS_HIDE_STATUS_BAR),
-        hideStatusBarInstant = enabled(Preference.RECENTS_HIDE_STATUS_INSTANT),
-    )
+    val recentsTune: RecentsTune get() {
+        if (enabled(Preference.RECENTS_IOS_STYLE)) {
+            return RecentsTune(
+                iosStyle = true,
+                iosIconBlur = enabled(Preference.RECENTS_IOS_ICON_BLUR),
+                iosCardBlur = enabled(Preference.RECENTS_IOS_CARD_BLUR),
+            )
+        }
+        return RecentsTune(
+            cardBlur = enabled(Preference.RECENTS_CARD_BLUR),
+            flatSwipe = enabled(Preference.RECENTS_FLAT_SWIPE),
+            freeScroll = enabled(Preference.RECENTS_FREE_SCROLL),
+            centerFirst = enabled(Preference.RECENTS_CENTER_FIRST),
+            scrollHaptic = get(Preference.RECENTS_SCROLL_HAPTIC),
+            titlePaddingDp = floatSetting(Preference.RECENTS_TITLE_PADDING),
+            titleCenter = enabled(Preference.RECENTS_TITLE_CENTER),
+            cardRadiusDp = floatSetting(Preference.RECENTS_CARD_RADIUS),
+            cardScale = floatSetting(Preference.RECENTS_CARD_SCALE),
+            cardScaleLand = floatSetting(Preference.RECENTS_CARD_SCALE_LAND),
+            cardScaleDelta = floatSetting(Preference.RECENTS_CARD_SCALE_DELTA),
+            alphaThreshold = floatSetting(Preference.RECENTS_ALPHA_THRESHOLD),
+            alphaRate = floatSetting(Preference.RECENTS_ALPHA_RATE),
+            dimThreshold = floatSetting(Preference.RECENTS_DIM_THRESHOLD),
+            dimRate = floatSetting(Preference.RECENTS_DIM_RATE),
+            dimMax = floatSetting(Preference.RECENTS_DIM_MAX),
+            shadowThreshold = floatSetting(Preference.RECENTS_SHADOW_THRESHOLD),
+            shadowRate = floatSetting(Preference.RECENTS_SHADOW_RATE),
+            cardOffsetYDp = floatSetting(Preference.RECENTS_CARD_OFFSET_Y),
+            hideClear = enabled(Preference.RECENTS_HIDE_CLEAR),
+            clearAlpha = floatSetting(Preference.RECENTS_CLEAR_ALPHA),
+            clearBottomDp = floatSetting(Preference.RECENTS_CLEAR_BOTTOM),
+            hideStatusBar = enabled(Preference.RECENTS_HIDE_STATUS_BAR),
+            hideStatusBarInstant = enabled(Preference.RECENTS_HIDE_STATUS_INSTANT),
+        )
+    }
     val maximumScale get() = when (workspace.grid.columns) {
         3 -> .72f
         4 -> .69f

@@ -285,4 +285,7 @@
     <string name="grid_dimensions">%1$d×%2$d</string>
     <string name="stack_remove_member">Menghapus %1$s</string>
     <string name="setting_off">Mati</string>
+    <string name="home_switch_personal_assistant">Layar -1</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">Tidak ada</string>
 </resources>

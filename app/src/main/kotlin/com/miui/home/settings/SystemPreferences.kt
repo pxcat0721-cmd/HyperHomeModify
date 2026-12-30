@@ -156,6 +156,9 @@ class SystemPreferences(private val app: HomeApplication) {
                 preferences.putIfAbsent(key, enabled.toString())
             }
         }
+        (stock.all[PULL_DOWN_MIRROR] as? String)
+            ?.takeIf { it in Preference.choices.getValue(Preference.DOWN) }
+            ?.let { preferences.putIfAbsent(Preference.DOWN, it) }
         Preference.pageEffects[stock.all[PAGE_EFFECT]?.toString()]?.let { preferences[Preference.EFFECT] = it }
         val options = drawerPrefs.all
         for ((key, name) in drawerKeys) {
@@ -310,7 +313,12 @@ class SystemPreferences(private val app: HomeApplication) {
                         app.sendBroadcast(Intent("com.miui.home.action.PERSONAL_ASSISTANT_STATUS_CHANGED")
                             .setPackage("com.miui.personalassistant").putExtra("extra_pa_enabled", enabled))
                     }
-                } else Settings.System.putString(resolver, key, value)
+                } else {
+                    if (name == Preference.DOWN) {
+                        launcherPrefs.edit().putString(PULL_DOWN_MIRROR, value).apply()
+                    }
+                    Settings.System.putString(resolver, key, value)
+                }
             }
             if (old.get(Preference.RECENTS) != updated.get(Preference.RECENTS)) {
                 val index = Preference.taskStyles.indexOf(updated.get(Preference.RECENTS))
@@ -410,5 +418,6 @@ class SystemPreferences(private val app: HomeApplication) {
         private const val BLUR_PACKAGES = "miui_recents_privacy_thumbnail_blur"
         private const val ALL_LABELS = "miui_home_no_word_model"
         private const val WIDGET_LABELS = "miui_home_only_widget_no_word_model"
+        private const val PULL_DOWN_MIRROR = "launcher_pulldown_gesture_sp_mirror"
     }
 }

@@ -494,4 +494,13 @@
     <string name="layout_bottom_margin">Bottom bar margin</string>
     <string name="layout_vertical_spacing">Grid vertical spacing</string>
     <string name="layout_reset_defaults">Reset layout adjustments</string>
+    <string name="home_switch_personal_assistant">-1 screen</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">None</string>
+    <string name="recents_ios_style">iOS-style recents</string>
+    <string name="recents_ios_style_summary">Deck switcher with swipe-home neighbor tracking</string>
+    <string name="recents_ios_icon_blur">Icon blur</string>
+    <string name="recents_ios_icon_blur_summary">Progressively blur background task header icons</string>
+    <string name="recents_ios_card_blur">Card blur</string>
+    <string name="recents_ios_card_blur_summary">Progressively blur background task cards</string>
 </resources>

@@ -206,6 +206,11 @@ private fun WorkspaceSurface(
     LaunchedEffect(space.items) {
         ui.stackContent.keys.retainAll(space.items.filter { it.cell.container > 0 && it.isWidget }.map { it.id }.toSet())
     }
+    LaunchedEffect(activity.focusLostEvents) {
+        if (activity.focusLostEvents > 0 && ui.menu != null) {
+            ui.menu = null
+        }
+    }
     LaunchedEffect(ui.menu) {
         if (ui.menu == null && ui.menuAnchor != null) {
             if (ui.customize == null && ui.stackPanel == null && ui.drag == null) {
@@ -225,17 +230,31 @@ private fun WorkspaceSurface(
     val layer = activity.home.transitions.motion
     val overview = activity.home.overviewMotion
     val drag = overview.drag
+    val iosRecents = !metrics.tablet && state.iosRecents
+    val deckSwipe = overview.deckHome
+    val retireDeck = iosRecents && !overview.inline && !overview.exitingToHome && drag == null && deckSwipe == null
     val overviewSpeed = state.durationScale.coerceAtLeast(.01f)
     val entered by animateFloatAsState(if (overview.inline) 1f else 0f,
-        if (drag != null) androidx.compose.animation.core.snap()
-        else spring(
-            com.miui.home.recents.RecentLayout.VERTICAL_ENTER_DAMPING,
-            com.miui.home.recents.RecentLayout.VERTICAL_ENTER_STIFFNESS / (overviewSpeed * overviewSpeed),
-        ))
-    val overviewProgress by remember(overview) {
+        when {
+            drag != null || retireDeck || (iosRecents && deckSwipe != null) -> androidx.compose.animation.core.snap()
+            iosRecents -> {
+                val response = if (overview.inline) com.miui.home.recents.IOS_CRITICALLY_DAMPED_RESPONSE.toFloat() else .45f
+                val damping = if (overview.inline) 1f else .95f
+                spring(damping, 39.47842f / (response * response * overviewSpeed * overviewSpeed))
+            }
+            else -> spring(
+                com.miui.home.recents.RecentLayout.VERTICAL_ENTER_DAMPING,
+                com.miui.home.recents.RecentLayout.VERTICAL_ENTER_STIFFNESS / (overviewSpeed * overviewSpeed),
+            )
+        })
+    val overviewProgress by remember(overview, iosRecents) {
         derivedStateOf {
             val active = overview.drag
+            val activeSwipe = overview.deckHome
             when {
+                iosRecents && activeSwipe != null -> (1f - activeSwipe.blurProgress).coerceIn(0f, 1f)
+                iosRecents && overview.inline && active != null -> 1f
+                iosRecents && !overview.inline && !overview.exitingToHome -> overview.homePull
                 overview.inline && active != null && active.fromHome ->
                     maxOf(overview.homePull, active.settling.coerceIn(0f, 1f))
                 overview.inline && active != null ->
@@ -244,8 +263,10 @@ private fun WorkspaceSurface(
             }
         }
     }
-    val showTasks by remember(overview) {
-        derivedStateOf { overview.inline || overview.drag != null || overviewProgress > .003f }
+    val showTasks by remember(overview, iosRecents) {
+        derivedStateOf {
+            overview.inline || overview.drag != null || (iosRecents && overview.deckHome != null) || overviewProgress > .003f
+        }
     }
     val backgroundBlur = { maxOf(layer.blur, overviewProgress.coerceIn(0f, 1f)) }
     val overviewDock = metrics.tablet && (state.laptop ||

@@ -70,6 +70,8 @@ open class Launcher : ComponentActivity() {
     var classicPickerEvents by mutableIntStateOf(0)
     var editEvents by mutableIntStateOf(0)
         private set
+    var focusLostEvents by mutableIntStateOf(0)
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -148,7 +150,7 @@ open class Launcher : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) userPresent?.show()
+        if (hasFocus) userPresent?.show() else focusLostEvents++
     }
 
     override fun onAttachedToWindow() {

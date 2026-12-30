@@ -81,6 +81,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         if (db.isReadOnly) return
+        repairInvalidFavoriteIds(db)
         val legacy = "container IN (SELECT _id FROM favorites WHERE itemType=${ItemType.STACK})"
         if (DatabaseUtils.longForQuery(db, "SELECT EXISTS(SELECT 1 FROM favorites WHERE $legacy)", null) == 0L) return
         db.transaction {
@@ -91,6 +92,25 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                 update("favorites", card.values(), "_id=?", arrayOf(card.id.toString()))
             }
         }
+    }
+
+    // Matches UpgraderV62: repair favorites rows with NULL or non-positive _id.
+    internal fun repairInvalidFavoriteIds(db: SQLiteDatabase): Int {
+        val rowIds = buildList {
+            db.rawQuery("SELECT rowid FROM favorites WHERE _id IS NULL OR _id <= 0 ORDER BY rowid", null).use { cursor ->
+                while (cursor.moveToNext()) add(cursor.getLong(0))
+            }
+        }
+        if (rowIds.isEmpty()) return 0
+        db.transaction {
+            var next = DatabaseUtils.longForQuery(
+                this, "SELECT IFNULL(MAX(_id), 0) FROM favorites", null,
+            ).coerceAtLeast(0L) + 1L
+            for (rowId in rowIds) {
+                execSQL("UPDATE favorites SET _id = ? WHERE rowid = ?", arrayOf(next++, rowId))
+            }
+        }
+        return rowIds.size
     }
 
     fun load(): HomeState? = writableDatabase.transaction { arrangedState(this, cold = true) }
@@ -207,6 +227,8 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                 }
                 stock["home_screen_search_bar_sp_mirror"]?.toString()?.takeIf { it in Preference.choices.getValue(Preference.SEARCH) }
                     ?.let { put(Preference.SEARCH, it) }
+                stock["launcher_pulldown_gesture_sp_mirror"]?.toString()?.takeIf { it in Preference.choices.getValue(Preference.DOWN) }
+                    ?.let { put(Preference.DOWN, it) }
                 (stock["icon_size_scale"] ?: stock[Preference.SCALE])?.toString()?.toFloatOrNull()?.takeIf { it in 0.52f..0.72f }
                     ?.let { put(Preference.SCALE, it.toString()) }
             }
@@ -298,7 +320,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                 }
             }
         }
-        val items = buildList {
+        val rawItems = buildList {
             db.rawQuery("SELECT * FROM ${prefix}favorites$where ORDER BY _id", args).use { cursor ->
                 while (cursor.moveToNext()) {
                     val item = cursor.item()
@@ -307,6 +329,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                 }
             }
         }
+        val items = repairMissingIds(rawItems)
         val workspace = Workspace(grid, pages, items.decodeStackRows(), home ?: pages.firstOrNull() ?: 1L, metadata)
         return if (normalize) workspace.arrange() else workspace
     }
@@ -529,5 +552,11 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
             "launchCount", "sortMode", "originWidgetId", "product_id", "widgetConfigSpanX",
             "widgetConfigSpanY", "extendContainer", "isOnlySupportExtend"
         )
+
+        internal fun repairMissingIds(items: List<Item>): List<Item> {
+            if (items.none { it.id <= 0L }) return items
+            var next = (items.maxOfOrNull { it.id } ?: 0L).coerceAtLeast(0L) + 1L
+            return items.map { item -> if (item.id <= 0L) item.copy(id = next++) else item }
+        }
     }
 }

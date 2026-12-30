@@ -68,55 +68,78 @@ private val hapticLabelIds = mapOf(
 )
 
 internal fun LazyListScope.recentsEnhancementSettings(state: HomeState, singleLineMargin: PaddingValues) {
+    val iosStyle = state.iosRecents
     settingsCard(R.string.recents_enhancements) {
         val home = LocalContext.current.home
         val view = LocalView.current
         SwitchPreference(
-            title = stringResource(R.string.recents_card_blur),
-            summary = stringResource(R.string.recents_card_blur_summary),
-            checked = state.enabled(Preference.RECENTS_CARD_BLUR),
-            onCheckedChange = { home.set(Preference.RECENTS_CARD_BLUR, it.toString()) },
+            title = stringResource(R.string.recents_ios_style),
+            summary = stringResource(R.string.recents_ios_style_summary),
+            checked = iosStyle,
+            onCheckedChange = { home.set(Preference.RECENTS_IOS_STYLE, it.toString()) },
         )
-        SwitchPreference(
-            title = stringResource(R.string.recents_flat_swipe),
-            summary = stringResource(R.string.recents_flat_swipe_summary),
-            checked = state.enabled(Preference.RECENTS_FLAT_SWIPE),
-            onCheckedChange = { home.set(Preference.RECENTS_FLAT_SWIPE, it.toString()) },
-        )
-        SwitchPreference(
-            title = stringResource(R.string.recents_free_scroll),
-            summary = stringResource(R.string.recents_free_scroll_summary),
-            checked = state.enabled(Preference.RECENTS_FREE_SCROLL),
-            onCheckedChange = { home.set(Preference.RECENTS_FREE_SCROLL, it.toString()) },
-        )
-        SwitchPreference(
-            title = stringResource(R.string.recents_center_first),
-            summary = stringResource(R.string.recents_center_first_summary),
-            checked = state.enabled(Preference.RECENTS_CENTER_FIRST),
-            onCheckedChange = { home.set(Preference.RECENTS_CENTER_FIRST, it.toString()) },
-        )
-        val haptics = Preference.scrollHaptics
-        val selectedHaptic = haptics.indexOf(state.get(Preference.RECENTS_SCROLL_HAPTIC)).coerceAtLeast(0)
-        GlassDropdownPreference(
-            backdrop = LocalPanelBackdrop.current,
-            title = stringResource(R.string.recents_scroll_haptic),
-            items = haptics.map { stringResource(hapticLabelIds[it] ?: R.string.setting_off) },
-            selectedIndex = selectedHaptic,
-            onSelectedIndexChange = { index ->
-                val picked = haptics[index]
-                home.set(Preference.RECENTS_SCROLL_HAPTIC, picked)
-                home.haptics.playScroll(view, picked)
-            },
-        )
-        ToggleSetting(state, Preference.RECENTS_HIDE_STATUS_BAR, R.string.recents_hide_status_bar, singleLineMargin)
-        SwitchPreference(
-            title = stringResource(R.string.recents_hide_status_instant),
-            summary = stringResource(R.string.recents_hide_status_instant_summary),
-            enabled = state.enabled(Preference.RECENTS_HIDE_STATUS_BAR),
-            checked = state.enabled(Preference.RECENTS_HIDE_STATUS_INSTANT),
-            onCheckedChange = { home.set(Preference.RECENTS_HIDE_STATUS_INSTANT, it.toString()) },
-        )
+        if (iosStyle) {
+            SwitchPreference(
+                title = stringResource(R.string.recents_ios_icon_blur),
+                summary = stringResource(R.string.recents_ios_icon_blur_summary),
+                checked = state.enabled(Preference.RECENTS_IOS_ICON_BLUR),
+                onCheckedChange = { home.set(Preference.RECENTS_IOS_ICON_BLUR, it.toString()) },
+            )
+            SwitchPreference(
+                title = stringResource(R.string.recents_ios_card_blur),
+                summary = stringResource(R.string.recents_ios_card_blur_summary),
+                checked = state.enabled(Preference.RECENTS_IOS_CARD_BLUR),
+                onCheckedChange = { home.set(Preference.RECENTS_IOS_CARD_BLUR, it.toString()) },
+            )
+        } else {
+            SwitchPreference(
+                title = stringResource(R.string.recents_card_blur),
+                summary = stringResource(R.string.recents_card_blur_summary),
+                checked = state.enabled(Preference.RECENTS_CARD_BLUR),
+                onCheckedChange = { home.set(Preference.RECENTS_CARD_BLUR, it.toString()) },
+            )
+            SwitchPreference(
+                title = stringResource(R.string.recents_flat_swipe),
+                summary = stringResource(R.string.recents_flat_swipe_summary),
+                checked = state.enabled(Preference.RECENTS_FLAT_SWIPE),
+                onCheckedChange = { home.set(Preference.RECENTS_FLAT_SWIPE, it.toString()) },
+            )
+            SwitchPreference(
+                title = stringResource(R.string.recents_free_scroll),
+                summary = stringResource(R.string.recents_free_scroll_summary),
+                checked = state.enabled(Preference.RECENTS_FREE_SCROLL),
+                onCheckedChange = { home.set(Preference.RECENTS_FREE_SCROLL, it.toString()) },
+            )
+            SwitchPreference(
+                title = stringResource(R.string.recents_center_first),
+                summary = stringResource(R.string.recents_center_first_summary),
+                checked = state.enabled(Preference.RECENTS_CENTER_FIRST),
+                onCheckedChange = { home.set(Preference.RECENTS_CENTER_FIRST, it.toString()) },
+            )
+            val haptics = Preference.scrollHaptics
+            val selectedHaptic = haptics.indexOf(state.get(Preference.RECENTS_SCROLL_HAPTIC)).coerceAtLeast(0)
+            GlassDropdownPreference(
+                backdrop = LocalPanelBackdrop.current,
+                title = stringResource(R.string.recents_scroll_haptic),
+                items = haptics.map { stringResource(hapticLabelIds[it] ?: R.string.setting_off) },
+                selectedIndex = selectedHaptic,
+                onSelectedIndexChange = { index ->
+                    val picked = haptics[index]
+                    home.set(Preference.RECENTS_SCROLL_HAPTIC, picked)
+                    home.haptics.playScroll(view, picked)
+                },
+            )
+            ToggleSetting(state, Preference.RECENTS_HIDE_STATUS_BAR, R.string.recents_hide_status_bar, singleLineMargin)
+            SwitchPreference(
+                title = stringResource(R.string.recents_hide_status_instant),
+                summary = stringResource(R.string.recents_hide_status_instant_summary),
+                enabled = state.enabled(Preference.RECENTS_HIDE_STATUS_BAR),
+                checked = state.enabled(Preference.RECENTS_HIDE_STATUS_INSTANT),
+                onCheckedChange = { home.set(Preference.RECENTS_HIDE_STATUS_INSTANT, it.toString()) },
+            )
+        }
     }
+    if (iosStyle) return
 
     settingsCard(R.string.recents_card_tuning) {
         val home = LocalContext.current.home

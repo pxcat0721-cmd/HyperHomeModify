@@ -492,4 +492,13 @@
     <string name="layout_bottom_margin">底欄底部邊距</string>
     <string name="layout_vertical_spacing">桌面格線垂直間距</string>
     <string name="layout_reset_defaults">重設預設佈局參數</string>
+    <string name="home_switch_personal_assistant">選擇資訊助手</string>
+    <string name="personal_assistant_google">谷歌探索</string>
+    <string name="personal_assistant_none">關閉資訊助手</string>
+    <string name="recents_ios_style">類 iOS 多工</string>
+    <string name="recents_ios_style_summary">堆疊卡片切換，保留上滑回桌面相鄰卡片聯動與跟手位移</string>
+    <string name="recents_ios_icon_blur">圖示模糊</string>
+    <string name="recents_ios_icon_blur_summary">對後方工作卡片的標題圖示套用漸變模糊</string>
+    <string name="recents_ios_card_blur">卡片模糊</string>
+    <string name="recents_ios_card_blur_summary">對後方工作卡片套用漸變模糊</string>
 </resources>

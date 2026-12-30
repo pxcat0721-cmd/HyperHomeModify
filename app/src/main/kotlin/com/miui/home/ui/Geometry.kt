@@ -262,6 +262,26 @@ class Geometry internal constructor(
         return IntSize((width * ratio).roundToInt().coerceAtLeast(1), (height * ratio).roundToInt().coerceAtLeast(1))
     }
 
+    // FolderIconGetxController.folderBadgeBubbleScale sizes badges inside big
+    // folders relative to one eighth of a standard reference folder's short side
+    // (1x1 widget slot on tablets, 2x2 large folder on phones and foldables).
+    internal val folderBadgeBubbleScale: Float by lazy {
+        val reference = if (tablet) {
+            desktopBounds(
+                Item(0L, "", type = com.miui.home.model.ItemType.WIDGET, spanX = 1, spanY = 1),
+                label = false,
+            )
+        } else {
+            desktopBounds(
+                Item(0L, "", type = com.miui.home.model.ItemType.LARGE_FOLDER, spanX = 2, spanY = 2),
+                label = false,
+            )
+        }
+        val shortSide = minOf(reference.width, reference.height)
+        val base = 20f * unit
+        if (shortSide <= 0f || base <= 0f) 1f else (shortSide / 8f) / base
+    }
+
     fun centerX(column: Int): Float = left + cellWidth * (column + .5f)
 
     fun showLabel(item: Item) = !(tablet && (item.isWidget || item.expandedFolder)) &&

@@ -296,4 +296,7 @@
     <string name="grid_dimensions">%1$d×%2$d</string>
     <string name="stack_remove_member">Xóa %1$s</string>
     <string name="setting_off">Tắt</string>
+    <string name="home_switch_personal_assistant">Màn hình -1</string>
+    <string name="personal_assistant_google">Google Khám phá</string>
+    <string name="personal_assistant_none">Không</string>
 </resources>

@@ -295,4 +295,7 @@
     <string name="grid_dimensions">%1$d×%2$d</string>
     <string name="stack_remove_member">%1$s କାଢ଼ିଦିଅନ୍ତୁ</string>
     <string name="setting_off">ବନ୍ଦ</string>
+    <string name="home_switch_personal_assistant">-1 ସ୍କ୍ରିନ</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">କିଛି ନାହିଁ</string>
 </resources>

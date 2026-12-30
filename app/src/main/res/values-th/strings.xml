@@ -299,4 +299,7 @@
     <string name="stack_remove_title">นำวิดเจ็ต \"%1$s\" ออกหรือไม่</string>
     <string name="stack_remove_summary">การนำวิดเจ็ตนี้ออกจะไม่ลบแอปหรือข้อมูลใดๆ</string>
     <string name="setting_off">ปิด</string>
+    <string name="home_switch_personal_assistant">หน้าจอ -1</string>
+    <string name="personal_assistant_google">Google Discover</string>
+    <string name="personal_assistant_none">ไม่มี</string>
 </resources>

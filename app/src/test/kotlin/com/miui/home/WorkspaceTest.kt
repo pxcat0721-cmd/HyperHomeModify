@@ -1670,4 +1670,150 @@ class WorkspaceTest {
         assertTrue(scaledGeo.dockIcon(7) < scaledGeo.icon)
         assertEquals(stockGeo.icon, stockGeo.dockIcon(4), 0.01f)
     }
+
+    @Test
+    fun bigFolderBadgesShowPerAppAndFoldZoneAggregate() {
+        fun children(count: Int) = (1..count).map { index ->
+            Item(
+                id = 99L + index,
+                title = "App $index",
+                intent = "com.example.app$index",
+                type = ItemType.APP,
+                cell = Cell(-1, index - 1, 0, 1L),
+            )
+        }
+        val resolve: (Item) -> Pair<String, Long>? = { item -> item.intent?.let { it to item.profile } }
+        val badges = mapOf(
+            com.miui.home.launcher.badgeKey("com.example.app1", 0L) to 2,
+            com.miui.home.launcher.badgeKey("com.example.app3", 0L) to 5,
+            com.miui.home.launcher.badgeKey("com.example.app4", 0L) to 1,
+            com.miui.home.launcher.badgeKey("com.example.app7", 0L) to 3,
+            com.miui.home.launcher.badgeKey("com.example.app9", 0L) to 4,
+            com.miui.home.launcher.badgeKey("com.example.app11", 0L) to 6,
+        )
+
+        val smallItems = children(6)
+        val smallSlots = FolderSlots(ItemType.FOLDER, 180f, 180f, smallItems.size, 3f)
+        assertEquals(0, smallSlots.exposedCount())
+        assertNull(smallSlots.foldZoneBounds())
+        val smallBadges = com.miui.home.ui.folderBadges(smallSlots, smallItems, smallItems, badges, resolve = resolve)
+        assertEquals(8, smallBadges.whole)
+        assertTrue(smallBadges.exposed.isEmpty())
+        assertEquals(0, smallBadges.foldZone)
+
+        val large7 = children(7)
+        val large7Slots = FolderSlots(ItemType.LARGE_FOLDER, 500f, 500f, large7.size, 3f)
+        assertEquals(3, large7Slots.exposedCount())
+        val large7Fold = large7Slots.foldZoneBounds()
+        assertNotNull(large7Fold)
+        assertEquals(large7Slots.groupSize, large7Fold!!.width, 0.01f)
+        assertEquals(large7Slots.groupSize, large7Fold.height, 0.01f)
+        val large7Badges = com.miui.home.ui.folderBadges(large7Slots, large7, large7, badges, resolve = resolve)
+        assertEquals(0, large7Badges.whole)
+        assertEquals(mapOf(100L to 2, 102L to 5), large7Badges.exposed)
+        assertEquals(4, large7Badges.foldZone)
+
+        val dense12 = children(12)
+        val dense12Slots = FolderSlots(ItemType.DENSE_FOLDER, 500f, 500f, dense12.size, 3f)
+        assertEquals(8, dense12Slots.exposedCount())
+        assertNotNull(dense12Slots.foldZoneBounds())
+        val dense12Badges = com.miui.home.ui.folderBadges(dense12Slots, dense12, dense12, badges, resolve = resolve)
+        assertEquals(0, dense12Badges.whole)
+        assertEquals(mapOf(100L to 2, 102L to 5, 103L to 1, 106L to 3), dense12Badges.exposed)
+        assertEquals(10, dense12Badges.foldZone)
+    }
+
+    @Test
+    fun folderBadgeBubbleScaleMatchesOneEighthOfReferenceFolder() {
+        val state = HomeState(Workspace(Grid(4, 6), listOf(1L), emptyList(), 1L))
+        val metrics = Geometry(androidx.compose.ui.unit.IntSize(1224, 2912), 3.25f, 110, 64, state, unit = 3.25f)
+        val sample = metrics.desktopBounds(Item(0L, "", type = ItemType.LARGE_FOLDER, spanX = 2, spanY = 2), label = false)
+        val expected = (minOf(sample.width, sample.height) / 8f) / (20f * metrics.unit)
+        assertEquals(expected, metrics.folderBadgeBubbleScale, 0.0001f)
+        assertTrue(metrics.folderBadgeBubbleScale in 0.5f..1.2f)
+    }
+
+    @Test
+    fun repairMissingIdsAssignsSequentialPositiveIds() {
+        val items = listOf(
+            Item(0L, "Zero", cell = Cell(1, 0, 0)),
+            Item(5L, "Valid", cell = Cell(1, 1, 0)),
+            Item(-2L, "Negative", cell = Cell(1, 2, 0)),
+        )
+        val repaired = HomeDatabase.repairMissingIds(items)
+        assertEquals(listOf(6L, 5L, 7L), repaired.map { it.id })
+        assertSame(repaired, HomeDatabase.repairMissingIds(repaired))
+    }
+
+    @Test
+    fun navLongPressDurationMatchesOfficialThresholds() {
+        assertEquals(800L, com.miui.home.recents.navLongPressDurationMs("VoiceAssistantScreenRecognizer"))
+        assertEquals(300L, com.miui.home.recents.navLongPressDurationMs("VoiceAssistant"))
+        assertEquals(300L, com.miui.home.recents.navLongPressDurationMs(null))
+    }
+
+    @Test
+    fun iosRecentsDisablesOtherTuningsSupportsBlurTogglesAndTracksNeighborsOnSwipeHome() {
+        val base = HomeState(Workspace(Grid(4, 6), listOf(1L), emptyList(), 1L))
+            .setting(Preference.RECENTS_FLAT_SWIPE, "true")!!
+            .setting(Preference.RECENTS_FREE_SCROLL, "true")!!
+            .setting(Preference.RECENTS_CENTER_FIRST, "true")!!
+            .setting(Preference.RECENTS_CARD_SCALE, "1.15")!!
+            .setting(Preference.RECENTS_HIDE_CLEAR, "true")!!
+            .setting(Preference.RECENTS_IOS_STYLE, "true")!!
+            .setting(Preference.RECENTS_IOS_ICON_BLUR, "true")!!
+            .setting(Preference.RECENTS_IOS_CARD_BLUR, "true")!!
+
+        val iosTune = base.recentsTune
+        assertTrue(iosTune.iosStyle)
+        assertTrue(iosTune.iosIconBlur)
+        assertTrue(iosTune.iosCardBlur)
+        assertFalse(iosTune.flatSwipe)
+        assertFalse(iosTune.freeScroll)
+        assertFalse(iosTune.centerFirst)
+        assertEquals(1f, iosTune.cardScale, 0.0001f)
+        assertFalse(iosTune.hideClear)
+
+        // Turning iOS recents back off restores previously saved non-iOS enhancements.
+        val restored = base.setting(Preference.RECENTS_IOS_STYLE, "false")!!.recentsTune
+        assertFalse(restored.iosStyle)
+        assertTrue(restored.flatSwipe)
+        assertTrue(restored.freeScroll)
+        assertTrue(restored.hideClear)
+
+        val sharpLayout = RecentLayout(
+            com.miui.home.recents.IOS_DECK_STYLE, 1200f, 2600f, 3f,
+            tune = com.miui.home.model.RecentsTune(iosStyle = true, iosIconBlur = false, iosCardBlur = false),
+        )
+        val blurredLayout = RecentLayout(
+            com.miui.home.recents.IOS_DECK_STYLE, 1200f, 2600f, 3f,
+            tune = iosTune,
+        )
+        val frontDepth = blurredLayout.depth(1f, 1f, 4)
+        val backDepth = blurredLayout.depth(3f, 1f, 4)
+        assertEquals(0f, sharpLayout.iconBlurDp(backDepth), 0.0001f)
+        assertEquals(0f, sharpLayout.cardBlurProgress(backDepth), 0.0001f)
+        assertEquals(0f, blurredLayout.iconBlurDp(frontDepth), 0.0001f)
+        assertEquals(0f, blurredLayout.cardBlurProgress(frontDepth), 0.0001f)
+        assertTrue(blurredLayout.iconBlurDp(backDepth) > 0f)
+        assertTrue(blurredLayout.cardBlurProgress(backDepth) > 0f)
+
+        // Verify swipe-home tracks neighboring cards and shifts with finger offset.
+        val swipe = com.miui.home.recents.IosDeckHome(blurredLayout, 1f, 4, 1f, 700f, 48f)
+        assertNotNull(swipe.selected)
+        assertTrue(swipe.cards.size >= 3)
+        val beforeNeighborX = swipe.cards.first { it.index != swipe.selected!!.index }.pose.x
+        swipe.move(horizontal = 120f, distance = 500f)
+        repeat(10) { swipe.advance(0.016f) }
+        val afterNeighborX = swipe.cards.first { it.index != swipe.selected!!.index }.pose.x
+        assertTrue(afterNeighborX != beforeNeighborX)
+        assertTrue(swipe.blurProgress > 0f)
+        val releaseBlur = swipe.blurProgress
+        assertTrue(swipe.release(speedX = 0f, speedUp = 4000f, pixelsPerMm = 16f))
+        assertEquals(true, swipe.destinationHome)
+        swipe.flyOutNeighbors(0.25f)
+        assertTrue(swipe.blurProgress > releaseBlur)
+        swipe.flyOutNeighbors(0.60f)
+        assertTrue(swipe.blurProgress > 0.95f)
+    }
 }

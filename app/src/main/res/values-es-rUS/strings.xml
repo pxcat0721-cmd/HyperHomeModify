@@ -289,4 +289,7 @@
     <string name="stack_remove_member">Quitar %1$s</string>
     <string name="stack_remove_summary">Quitar este widget no eliminará ninguna app ni datos</string>
     <string name="setting_off">Desactivado</string>
+    <string name="home_switch_personal_assistant">Pantalla -1</string>
+    <string name="personal_assistant_google">Google Descubre</string>
+    <string name="personal_assistant_none">Ninguno</string>
 </resources>

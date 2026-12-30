@@ -303,4 +303,7 @@
     <string name="folder_microsoft">مىكروسوفت</string>
     <string name="grid_dimensions">%1$d كۆپەيتىلگەن %2$d</string>
     <string name="setting_off">‏‏تاقاش</string>
+    <string name="home_switch_personal_assistant">تېز ئېكران تاللاش</string>
+    <string name="personal_assistant_google">گۇگولدا ئىزدەش</string>
+    <string name="personal_assistant_none">تېز ئېكراننى تاقاش</string>
 </resources>
