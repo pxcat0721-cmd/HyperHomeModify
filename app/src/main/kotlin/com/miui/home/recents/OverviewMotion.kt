@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.miui.home.HomeApplication
 import com.miui.home.model.Preference
+import com.miui.home.model.RecentsTune
 import com.miui.home.model.isLauncherTablet
 import com.miui.home.ui.launcherUnit
 
@@ -283,7 +284,7 @@ internal class OverviewMotion(private val app: HomeApplication) {
                 drag.taskCount == 1)
         } else null
         val layout = RecentLayout(app.state.value?.get(Preference.RECENTS), width, height, unit,
-            app.navigationActions.options.value.buttons, pad)
+            app.navigationActions.options.value.buttons, pad, app.state.value?.recentsTune ?: RecentsTune.Default)
         return drag.destination(layout, screen, resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
     }
 }

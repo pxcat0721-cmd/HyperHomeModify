@@ -41,6 +41,7 @@ internal fun RecentCarousel(
     leaving: Set<Int>,
     durationScale: Float = 1f,
     modifier: Modifier = Modifier,
+    onScrollTick: () -> Unit = {},
     content: @Composable (RecentTask, Modifier, () -> Float) -> Unit,
 ) {
     if (entries.isEmpty()) return
@@ -97,6 +98,13 @@ internal fun RecentCarousel(
         }
         val area = Modifier.fillMaxSize()
         val takeCurrentCards by rememberUpdatedState(takeCards)
+        val scrollTick by rememberUpdatedState(onScrollTick)
+        fun setScrollPage(next: Float) {
+            val prevSlot = page.roundToInt().coerceIn(0, lastPage)
+            val nextSlot = next.roundToInt().coerceIn(0, lastPage)
+            page = next
+            if (prevSlot != nextSlot && lastPage > 0) scrollTick()
+        }
         val gestures = if (!interactive) area else area.pointerInput(layout, lastPage, rtl) {
             fun position(x: Float) = if (rtl) layout.width - x else x
             awaitEachGesture {
@@ -111,11 +119,11 @@ internal fun RecentCarousel(
                 val downX = position(down.position.x)
                 var lastTime = first.uptimeMillis
                 tracker.addPosition(first.uptimeMillis, first.position)
-                page = layout.dragPage(start, downX, position(first.position.x), lastPage)
+                setScrollPage(layout.dragPage(start, downX, position(first.position.x), lastPage))
                 val released = horizontalDrag(first.id) { change ->
                     lastTime = change.uptimeMillis
                     tracker.addPosition(lastTime, change.position)
-                    page = layout.dragPage(start, downX, position(change.position.x), lastPage)
+                    setScrollPage(layout.dragPage(start, downX, position(change.position.x), lastPage))
                     change.consume()
                 }
                 val held = currentEvent.changes.first().uptimeMillis - lastTime >= 60
@@ -125,10 +133,12 @@ internal fun RecentCarousel(
                     if (fling.duration > 0f) {
                         val duration = (fling.duration * 1000).roundToInt().coerceAtLeast(1)
                         animate(0f, fling.duration, animationSpec = tween(duration, easing = LinearEasing)) { t, _ ->
-                            page = fling.position(t)
+                            setScrollPage(fling.position(t))
                         }
-                    } else {
-                        animate(page, fling.target, fling.velocity, spring(1f, 246.74f)) { value, _ -> page = value }
+                    } else if (fling.target != page) {
+                        animate(page, fling.target, fling.velocity, spring(1f, 246.74f)) { value, _ ->
+                            setScrollPage(value)
+                        }
                     }
                 }
             }

@@ -36,6 +36,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import com.miui.home.home
+import com.miui.home.model.Preference
 import com.miui.home.widget.WidgetMaterial
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -73,9 +74,13 @@ internal val LocalGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { nul
 internal val LocalWorkspaceMaterial = staticCompositionLocalOf { WidgetMaterial.Glass }
 internal val LocalPanelBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 val LocalHomeInk = staticCompositionLocalOf { Color.White }
+internal val LocalHomeDarkTheme = staticCompositionLocalOf<Boolean?> { null }
 internal val LocalDrawerBarInk = staticCompositionLocalOf<MutableState<Boolean?>> { error("Missing HomeTheme") }
 
-private fun WallpaperManager.usesDarkText(): Boolean = runCatching {
+@Composable
+internal fun isHomeDarkTheme(): Boolean = LocalHomeDarkTheme.current ?: isSystemInDarkTheme()
+
+internal fun WallpaperManager.usesDarkText(): Boolean = runCatching {
     val hints = getWallpaperColors(WallpaperManager.FLAG_SYSTEM)?.colorHints ?: 0
     hints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
 }.getOrDefault(false)
@@ -84,7 +89,13 @@ private fun WallpaperManager.usesDarkText(): Boolean = runCatching {
 fun HomeTheme(wallpaper: Boolean = true, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val manager = remember { context.getSystemService<WallpaperManager>()!! }
-    val dark = isSystemInDarkTheme()
+    val homeState by context.home.state.collectAsStateWithLifecycle()
+    val forcedTheme = if (wallpaper) homeState?.get(Preference.LAYOUT_DARK_MODE) else null
+    val dark = when (forcedTheme) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
     var systemDarkText by remember(wallpaper, dark) {
         mutableStateOf(if (wallpaper) manager.usesDarkText() else !dark)
     }
@@ -100,14 +111,23 @@ fun HomeTheme(wallpaper: Boolean = true, content: @Composable () -> Unit) {
         }
     }
     val contrast = if (wallpaper) context.home.wallpaperPalette.colors.collectAsStateWithLifecycle().value else null
-    val darkText = contrast?.darkText ?: systemDarkText
-    val status = contrast?.statusBar(LocalConfiguration.current, darkText) ?: darkText
+    val darkText = when (forcedTheme) {
+        "dark" -> false
+        "light" -> true
+        else -> contrast?.darkText ?: systemDarkText
+    }
+    val status = when (forcedTheme) {
+        "dark" -> false
+        "light" -> true
+        else -> contrast?.statusBar(LocalConfiguration.current, darkText) ?: darkText
+    }
     val drawerInk = remember { mutableStateOf<Boolean?>(null) }
     SystemBarColor(context, drawerInk.value ?: darkText, drawerInk.value ?: status)
     val palette = remember(dark) { if (dark) darkColorScheme() else lightColorScheme() }
     MiuixTheme(colors = palette) {
         CompositionLocalProvider(
             LocalHomeInk provides if (darkText) Color.Black else Color.White,
+            LocalHomeDarkTheme provides dark,
             LocalDrawerBarInk provides drawerInk,
         ) {
             if (wallpaper) {
@@ -204,6 +224,7 @@ private fun workspaceStyle(high: Boolean): GlassStyle {
 
 private val thinHigh = workspaceStyle(high = true)
 private val thinLow = workspaceStyle(high = false)
+internal fun workspaceGlassToken(darkText: Boolean): GlassStyle = if (darkText) thinHigh else thinLow
 private val widgetEdge = GlassEdge(width = 36f, pow = 2.2f, thickness = 80f, reflectOffset = 200f)
 internal val widgetLightGlass = GlassStyles.CommonMediumRegularHighLight.copy(edge = widgetEdge)
 internal val widgetDarkGlass = GlassStyles.CommonMediumRegularDark.copy(
@@ -262,7 +283,7 @@ internal fun WorkspaceGlass(
     shape: Shape = RoundedRectangle(radius),
     token: GlassStyle = if (LocalHomeInk.current == Color.Black) thinHigh else thinLow,
     classic: ClassicBlur = ClassicBlur.Folder,
-    dark: Boolean = isSystemInDarkTheme(),
+    dark: Boolean = isHomeDarkTheme(),
     compactFolder: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {

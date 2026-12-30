@@ -119,7 +119,8 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
             }
         }.toMutableMap()
         val requested = preferences.remove(Preference.GRID)?.let(Grid::parse) ?: return null
-        val grid = gridForMode(requested, preferences[Preference.MODE])
+        val customDock = preferences[Preference.LAYOUT_DOCK_MAX]?.toIntOrNull()?.takeIf { it in 4..8 } ?: 0
+        val grid = gridForMode(requested, preferences[Preference.MODE], customDock)
         val defaultPage = preferences.remove(DEFAULT_SCREEN)?.toLongOrNull()
         val saved = buildMap {
             if (DatabaseUtils.longForQuery(db,
@@ -130,7 +131,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                         val mode = cursor.getString(0)
                         if (mode !in Preference.choices.getValue(Preference.MODE) && mode != LAPTOP && mode != LAPTOP_APPS) continue
                         val savedGrid = Grid.parse(cursor.getString(1)) ?: continue
-                        put(mode, readLayout(db, gridForMode(savedGrid, mode), cursor.getLong(2), mode))
+                        put(mode, readLayout(db, gridForMode(savedGrid, mode, customDock), cursor.getLong(2), mode))
                     }
                 }
             }
@@ -138,9 +139,12 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
         return HomeState(readLayout(db, grid, defaultPage, normalize = normalize), preferences, saved)
     }
 
-    private fun gridForMode(grid: Grid, mode: String?): Grid {
-        if (!storage.isLauncherTablet() || mode == "elderlyMan") return grid
-        return grid.copy(dockCapacity = if (mode == LAPTOP || mode == LAPTOP_APPS) 13 else 9)
+    private fun gridForMode(grid: Grid, mode: String?, customDock: Int = 0): Grid {
+        if (mode == "elderlyMan") return grid
+        if (storage.isLauncherTablet()) {
+            return grid.copy(dockCapacity = if (mode == LAPTOP || mode == LAPTOP_APPS) 13 else 9)
+        }
+        return if (customDock in 4..8) grid.copy(dockCapacity = customDock) else grid
     }
 
     // The filename retains the orientation at database creation. The saved

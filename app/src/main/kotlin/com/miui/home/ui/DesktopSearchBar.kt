@@ -232,7 +232,7 @@ internal fun SearchBarMenu(ui: Interactions, metrics: Geometry) {
             }
             return@Box
         }
-        val dark = isSystemInDarkTheme()
+        val dark = isHomeDarkTheme()
         val fill = if (dark) Color(0xFF242424) else Color.White
         val ink = if (dark) Color.White else Color(0xFF666666)
         Box(Modifier.align(Alignment.TopCenter)

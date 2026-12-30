@@ -30,6 +30,7 @@ import com.miui.home.model.HOTSEAT
 import com.miui.home.model.HomeState
 import com.miui.home.model.Grid
 import com.miui.home.model.Item
+import com.miui.home.model.LayoutTune
 import com.miui.home.model.Preference
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -122,11 +123,16 @@ class Geometry internal constructor(
     private val bar = if (fullSearch) 62 * unit else 0f
     private val indicator = if (tablet) padSize * .5f else (if (capsule) 30 else 16) * unit
     private val gestureBar = navigation <= 24f * density
-    private val marginBottom = if (tablet) maxOf(navigation.toFloat(), 16f * density)
+    private val customLayout = !tablet && !simple && !secondary
+    private val layoutTune = if (customLayout) state.layoutTune else LayoutTune.Default
+    private val baseMarginBottom = if (tablet) maxOf(navigation.toFloat(), 16f * density)
         else if (gestureBar) ((16 * density).roundToInt() + (16 * unit).roundToInt()).toFloat()
         else navigation.toFloat()
+    private val marginBottom = if (customLayout) (baseMarginBottom + layoutTune.bottomMarginDp * unit).coerceAtLeast(0f)
+        else baseMarginBottom
+    private val topOffset = if (customLayout) layoutTune.topPaddingDp * unit else 0f
     private val lineReserve = if (gestureBar && lineHidden && !tablet) 16 * unit else 0f
-    private val usable = size.height - status - marginBottom - indicator - bar - lineReserve
+    private val usable = (size.height - status - marginBottom - indicator - bar - lineReserve - topOffset).coerceAtLeast(1f)
     private val side = floor(size.width * .06f)
     val drawerColumns = if (secondary) (size.width / (density * 86)).toInt().coerceIn(3, 12)
         else grid.columns.coerceIn(3, 6)
@@ -144,19 +150,24 @@ class Geometry internal constructor(
     } else 1f
     val left = (size.width - cellWidth * grid.columns) / 2f + if (half) workspaceX else 0f
     private val extra = (usable - cellWidth * (grid.rows + 1)).coerceAtLeast(0f)
-    val rowHeight = when {
+    private val baseRowHeight = when {
         tablet || simple || grid.columns == 5 -> cellWidth
         extra > cellWidth * .086f * (grid.rows + 1) -> floor(cellWidth * 1.086f)
         else -> cellWidth + (extra * .20f / (grid.rows + 1)).roundToInt()
     }
-    private val remaining = (usable - rowHeight * (grid.rows + 1)).coerceAtLeast(0f)
-    val dockHeight = if (tablet) 1.35f * padSize else rowHeight
+    val dockHeight = if (tablet) 1.35f * padSize else baseRowHeight
+    val rowHeight = if (customLayout && layoutTune.verticalSpacingDp != 0f) {
+        val minRow = cellWidth * .65f
+        val maxRow = ((usable - dockHeight) / grid.rows).coerceAtLeast(minRow)
+        (baseRowHeight + layoutTune.verticalSpacingDp * unit).coerceIn(minRow, maxRow)
+    } else baseRowHeight
+    private val remaining = (usable - rowHeight * grid.rows - dockHeight).coerceAtLeast(0f)
     private val padSpace = (usable - rowHeight * grid.rows - dockHeight).coerceAtLeast(0f)
-    val top = status + when {
+    val top = (status + topOffset + when {
         tablet -> padSpace * .6f
         simple -> (remaining / 2).roundToInt().toFloat()
         else -> (remaining.roundToInt() / 2).toFloat()
-    }
+    }).coerceAtLeast(0f)
     private val dockScale = when {
         split == null -> 1f
         half -> .89f
@@ -168,15 +179,29 @@ class Geometry internal constructor(
         val limit = size.width * (1f - dockScale) / 2f
         size.width / 2f + min(appWidth / 2f, limit) * if (split.position == 0) -1f else 1f
     }
+    internal val phoneDockPlate: Rect? = if (tablet || simple || secondary || !state.dockBar) null else {
+        phoneDockPlate(state.dockBarHeight, state.dockBarWidth, state.dockBarOffset)
+    }
+
+    internal fun phoneDockPlate(heightDp: Float, widthFraction: Float, offsetDp: Float): Rect {
+        val height = (heightDp * unit).coerceIn(1f, size.height.toFloat().coerceAtLeast(1f))
+        val width = (size.width * widthFraction)
+            .coerceIn(minOf(height, size.width.toFloat().coerceAtLeast(1f)), size.width.toFloat().coerceAtLeast(1f))
+        val minY = height / 2f
+        val maxY = (size.height - minY).coerceAtLeast(minY)
+        val centerY = (dockY - offsetDp * unit).coerceIn(minY, maxY)
+        return Rect(dockCenterX - width / 2f, centerY - height / 2f, dockCenterX + width / 2f, centerY + height / 2f)
+    }
     val indicatorY = if (tablet) size.height - marginBottom - dockHeight - indicator / 2 - padSpace * .08f
-        else dockY - rowHeight / 2 - (indicator + remaining / 2) / 2
+        else dockY - dockHeight / 2 - (indicator + remaining / 2) / 2
     val searchY = if (fullSearch) size.height - marginBottom - bar / 2 else indicatorY
     val searchBounds: Rect
         get() {
             val margin = minOf(size.width * .16f, 30f * unit)
             return Rect(margin, searchY - 19f * unit, size.width - margin, searchY + 19f * unit)
         }
-    private val rawIcon = cellWidth * if (simple) .52f else state.iconScale
+    private val rawIcon = (cellWidth * (if (simple) .52f else state.iconScale) * layoutTune.iconScale)
+        .coerceAtMost(cellWidth * .95f)
     val icon = floor(if (tablet) min(padSize, cellWidth * .76f) else rawIcon).coerceAtLeast(1f)
     internal val tabletFolderCell = 2f * padSize
     val text = if (simple) min(cellWidth * .18f, 20f * unit)
@@ -335,7 +360,7 @@ class Geometry internal constructor(
             return minOf(base, width / slots)
         }
         val slots = dockSlots(count)
-        if (slots == count) return icon
+        if (slots == count && count <= grid.columns) return icon
         val step = (size.width - side) / slots
         return min(icon, floor(step * if (laptop) .74f else .79f))
     }

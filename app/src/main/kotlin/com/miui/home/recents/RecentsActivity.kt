@@ -243,8 +243,18 @@ private fun ComponentActivity.OverviewContent(
     val tablet = remember(home) { home.isLauncherTablet() }
     val splitStage = if (tablet) home.splitScreen.homeStage.collectAsStateWithLifecycle().value else null
     val visible = !embedded || host.inline
-    val hideStatus by remember(visible, drag) {
+    val tune = remember(state.preferences) { state.recentsTune }
+    val warmUi by remember(visible, drag) {
         derivedStateOf { visible || (drag?.neighborOpacity ?: 0f) > .1f }
+    }
+    val hideStatus by remember(visible, drag, tune.hideStatusBar, tune.hideStatusBarInstant) {
+        derivedStateOf {
+            tune.hideStatusBar && when {
+                visible -> true
+                tune.hideStatusBarInstant -> drag != null
+                else -> (drag?.neighborOpacity ?: 0f) > .1f
+            }
+        }
     }
     if (hideStatus) {
         LifecycleStartEffect(Unit) {
@@ -370,12 +380,15 @@ private fun ComponentActivity.OverviewContent(
         val pad = if (tablet) remember(width, height, density, statusBar, navigationBar, entries.size == 1) {
             PadTaskGrid(width, height, density.density, statusBar, navigationBar, entries.size == 1)
         } else null
-        val layout = remember(style, constraints, density, navigation.buttons, pad) {
-            RecentLayout(style, width, height, density.density, navigation.buttons, pad)
+        val layout = remember(style, constraints, density, navigation.buttons, pad, tune) {
+            RecentLayout(style, width, height, density.density, navigation.buttons, pad, tune)
         }
-        val radius = remember(home, LocalConfiguration.current, layout) {
-            if (pad != null) pad.radius / layout.scale
-            else home.screenCorners().taskRadius(resources.displayMetrics.density)
+        val radius = remember(home, LocalConfiguration.current, layout, tune.cardRadiusDp, density) {
+            when {
+                pad != null -> pad.radius / layout.scale
+                tune.cardRadiusDp > 0f -> tune.cardRadiusDp * density.density / layout.scale
+                else -> home.screenCorners().taskRadius(resources.displayMetrics.density)
+            }
         }
         val corners = remember(layout, radius) { TaskCorners(radius * layout.scale) }
         AnimatedVisibility(
@@ -439,7 +452,8 @@ private fun ComponentActivity.OverviewContent(
                     scaleX = scale
                     scaleY = scale
                 } else {
-                    val pose = cardSwipeTransform(-t * size.height * 1.1f, size.height, layout.stack, canLock = false)
+                    val pose = cardSwipeTransform(-t * size.height * 1.1f, size.height, layout.stack,
+                        canLock = false, flatSwipe = layout.tune.flatSwipe)
                     translationY = pose.translationY
                     scaleX = pose.scale
                     scaleY = pose.scale
@@ -477,6 +491,18 @@ private fun ComponentActivity.OverviewContent(
             )
         }
         val grid = if (vertical || pad != null) rememberLazyGridState() else null
+        val hostView = LocalView.current
+        if (grid != null && tune.scrollHaptic != "0") {
+            LaunchedEffect(grid, tune.scrollHaptic) {
+                var previous = grid.firstVisibleItemIndex
+                snapshotFlow { grid.firstVisibleItemIndex }.collect { current ->
+                    if (current != previous && grid.isScrollInProgress) {
+                        home.haptics.playScroll(hostView, tune.scrollHaptic)
+                    }
+                    previous = current
+                }
+            }
+        }
         if (grid != null) LaunchedEffect(keyboardFocus?.taskId) {
             val index = entries.indexOfFirst { it.id == keyboardFocus?.taskId }
             if (index >= 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == index }) grid.animateScrollToItem(index)
@@ -535,7 +561,7 @@ private fun ComponentActivity.OverviewContent(
                 }
             }
         } else {
-            val standalonePage = remember(generation, layout.stack, layout.vertical) {
+            val standalonePage = remember(generation, layout.stack, layout.vertical, tune.centerFirst) {
                 layout.firstPage(false, entries.size)
             }
             val initialPage = when {
@@ -544,9 +570,11 @@ private fun ComponentActivity.OverviewContent(
                 else -> 0
             }
             RecentCarousel(entries, layout, initialPage, keyboardFocus?.taskId ?: focusTask, drag, visible && !cleaning,
-                host::takeCards, leaving, durationScale, cards, drawTask)
+                host::takeCards, leaving, durationScale, cards,
+                onScrollTick = { home.haptics.playScroll(hostView, tune.scrollHaptic) },
+                content = drawTask)
         }
-        if (selected == null && (visible || hideStatus && !tablet)) {
+        if (selected == null && (visible || warmUi && !tablet)) {
             val reveal = Modifier.graphicsLayer {
                 alpha = if (visible) (drag?.settling ?: progress()).coerceIn(0f, 1f) else 0f
             }
@@ -585,7 +613,14 @@ private fun ComponentActivity.OverviewContent(
                 if (state.enabled(Preference.MEMORY)) {
                     MemoryInfo(generation, Modifier.align(Alignment.TopEnd).then(reveal))
                 }
-                ClearTasks(Modifier.align(Alignment.BottomCenter).then(reveal), visible, clear)
+                if (!tune.hideClear) {
+                    ClearTasks(
+                        Modifier.align(Alignment.BottomCenter).then(reveal).graphicsLayer { alpha *= tune.clearAlpha },
+                        visible,
+                        tune.clearBottomDp.dp,
+                        clear,
+                    )
+                }
             }
         }
         pairing?.let { first ->
@@ -746,7 +781,8 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
             translationX = amount
             alpha = (1f - abs(amount) / size.width).coerceIn(0f, 1f)
         } else {
-            val pose = cardSwipeTransform(displacement, size.height, layout.stack, canLock = task.id >= 0)
+            val pose = cardSwipeTransform(displacement, size.height, layout.stack,
+                canLock = task.id >= 0, flatSwipe = layout.tune.flatSwipe)
             translationY = pose.translationY
             scaleX = pose.scale
             scaleY = pose.scale
@@ -796,14 +832,23 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
         val tablet = layout.pad != null
         val headerHeight = with(LocalDensity.current) { layout.header.toDp() }
         val iconSize = if (tablet) 32.dp else 28.dp
-        Row(Modifier.height(headerHeight).padding(start = if (tablet) 5.dp else 6.dp,
-            bottom = 5.dp).graphicsLayer {
-            compositingStrategy = CompositingStrategy.ModulateAlpha
-            val distance = ((-depth() - .35f) * 6f).coerceIn(0f, 1f)
-            val reveal = motion.drag?.settling?.let { (it * 1.6f - .1f).coerceIn(0f, 1f) } ?: 1f
-            alpha = reveal * (1f - distance) * neighborHeaderAlpha()
-        }, verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val centerHeader = !tablet && layout.tune.titleCenter
+        val titleShift = if (tablet) 0f else layout.tune.titlePaddingDp
+        Row(
+            Modifier.fillMaxWidth().height(headerHeight)
+                .padding(start = if (centerHeader) 0.dp else if (tablet) 5.dp else 6.dp, bottom = 5.dp)
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    translationX = titleShift * density * if (rtl) -1f else 1f
+                    val distance = ((-depth() - .35f) * 6f).coerceIn(0f, 1f)
+                    val reveal = motion.drag?.settling?.let { (it * 1.6f - .1f).coerceIn(0f, 1f) } ?: 1f
+                    alpha = reveal * (1f - distance) * neighborHeaderAlpha()
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (centerHeader) Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                else Arrangement.spacedBy(6.dp),
+        ) {
             if (task.panes.isEmpty()) TaskHeaderIcon(task, depth, iconSize)
             else for (pane in task.panes) key(pane.task.id) { TaskHeaderIcon(pane.task, depth, iconSize) }
             val fade = Modifier.graphicsLayer { alpha = layout.titleAlpha(depth()) }
@@ -847,14 +892,17 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
             val radius = with(LocalDensity.current) { corners.radius.toDp() }
             Modifier.border(3.dp, Color.White.copy(.5f), RoundedRectangle(radius))
         } else Modifier
+        val dimAmount = { layout.cardDim(depth()) }
+        val blurEnabled = layout.stack && layout.tune.cardBlur
+        val blurAmount = { layout.cardBlurProgress(depth()) * 12f }
         if (unsupported) {
             Box(actions.then(focus), contentAlignment = Alignment.TopCenter) {
-                TaskImage(task, preview, blurred, corners, Modifier.fillMaxSize(), depth)
+                TaskImage(task, preview, blurred, corners, Modifier.fillMaxSize(), depth, dimAmount, blurEnabled, blurAmount)
                 Text(stringResource(R.string.task_no_split), color = Color.White, fontSize = 12.sp,
                     modifier = Modifier.padding(8.dp).background(Color.Black.copy(.32f), ContinuousCapsule)
                         .padding(horizontal = 10.dp, vertical = 7.dp))
             }
-        } else TaskImage(task, preview, blurred, corners, actions.then(focus), depth)
+        } else TaskImage(task, preview, blurred, corners, actions.then(focus), depth, dimAmount, blurEnabled, blurAmount)
     }
 }
 
@@ -901,17 +949,19 @@ private fun ComponentActivity.PadOverviewButtons(
 }
 
 @Composable
-private fun ClearTasks(modifier: Modifier, visible: Boolean, onClear: () -> Unit) {
+private fun ClearTasks(modifier: Modifier, visible: Boolean, bottomPadding: Dp = 16.dp, onClear: () -> Unit) {
     val label = stringResource(R.string.clear_all)
     val glass = LocalWorkspaceMaterial.current.glass
-    val dark = glass || androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = glass || isHomeDarkTheme()
     val variant = if (dark) "night" else "day"
     val name = if (glass) "icon_recents_clear_all" else "btn_clear_all"
     // Warm the glass and artwork during hold without a live click target.
     val action = if (visible) Modifier.semantics { contentDescription = label }.pressScale(onClear) else Modifier
     val inset = if (LocalOverviewRotation.current == null) Modifier.navigationBarsPadding() else Modifier.padding(bottom = 8.dp)
-    val button = modifier.then(inset).size(92.dp).then(action)
-    Box(button.padding(bottom = 16.dp), contentAlignment = Alignment.Center) {
+    val extraBottom = (bottomPadding - 16.dp).coerceAtLeast(0.dp)
+    val innerBottom = minOf(bottomPadding, 16.dp)
+    val button = modifier.then(inset).padding(bottom = extraBottom).size(92.dp).then(action)
+    Box(button.padding(bottom = innerBottom), contentAlignment = Alignment.Center) {
         val icon: @Composable () -> Unit = {
             Illustration("3.0x/${name}_$variant.webp", Modifier.size(if (glass) 23.dp else 62.dp)) {
                 Icon(MiuixIcons.Symbol.Close1.toImageVector(), null, Modifier.size(23.dp),
@@ -1027,6 +1077,18 @@ half4 main(float2 p) {
 }
 """
 
+private const val TASK_SNAPSHOT_UNCLIPPED = """
+uniform shader snapshot;
+uniform half brightness;
+layout(color) uniform half4 background;
+
+half4 main(float2 p) {
+    half4 color = snapshot.eval(p);
+    half3 rgb = color.rgb + background.rgb * (1.0 - color.a);
+    return half4(rgb * brightness, 1.0);
+}
+"""
+
 // TaskThumbnail rotates an old snapshot into the current display orientation
 // before cropping. Keep the hardware bitmap intact across orientation changes.
 private fun TaskPreview.shader(size: Size, displayRotation: Int): BitmapShader {
@@ -1067,13 +1129,32 @@ internal fun TaskPreviewImage(frame: TaskPreview, title: String?, blurred: Boole
 }
 
 @Composable
-internal fun TaskImage(task: RecentTask, frame: TaskPreview?, blurred: Boolean, corners: TaskCorners,
-    modifier: Modifier, depth: () -> Float = { 0f }) {
-    val background = if (isSystemInDarkTheme()) Color(0xFF26262A) else Color(0xFFF7F7F8)
+internal fun TaskImage(
+    task: RecentTask, frame: TaskPreview?, blurred: Boolean, corners: TaskCorners,
+    modifier: Modifier, depth: () -> Float = { 0f },
+    dimAmount: () -> Float = { .5f * ((-depth() - .23f) * 2.5f).coerceIn(0f, 1f) },
+    progressiveBlur: Boolean = false,
+    blurRadiusDp: () -> Float = { 0f },
+) {
+    val background = if (isHomeDarkTheme()) Color(0xFF26262A) else Color(0xFFF7F7F8)
     val surface = if (frame != null) modifier.semantics { contentDescription = task.title } else modifier
-    fun dim() = .5f * ((-depth() - .23f) * 2.5f).coerceIn(0f, 1f)
     if (frame != null && !blurred) {
         val rotation = LocalOverviewRotation.current?.rootRotation ?: LocalView.current.display?.rotation ?: 0
+        if (progressiveBlur) {
+            Box(surface.clip(WindowCorners(corners.radius).shape()).background(background)) {
+                val shader = remember { RuntimeShader(TASK_SNAPSHOT_UNCLIPPED) }
+                Spacer(Modifier.fillMaxSize().graphicsLayer { setHomeBlur(blurRadiusDp()) }.drawWithCache {
+                    shader.setInputShader("snapshot", frame.shader(size, rotation))
+                    shader.setColorUniform("background", background.toArgb())
+                    val fill = ShaderBrush(shader)
+                    onDrawBehind {
+                        shader.setFloatUniform("brightness", 1f - dimAmount())
+                        drawRect(fill)
+                    }
+                })
+            }
+            return
+        }
         val shader = remember { RuntimeShader(TASK_SNAPSHOT) }
         Spacer(surface.drawWithCache {
             shader.setInputShader("snapshot", frame.shader(size, rotation))
@@ -1082,7 +1163,7 @@ internal fun TaskImage(task: RecentTask, frame: TaskPreview?, blurred: Boolean, 
             shader.setColorUniform("background", background.toArgb())
             val fill = ShaderBrush(shader)
             onDrawBehind {
-                shader.setFloatUniform("brightness", 1f - dim())
+                shader.setFloatUniform("brightness", 1f - dimAmount())
                 drawRect(fill)
             }
         })
@@ -1090,9 +1171,10 @@ internal fun TaskImage(task: RecentTask, frame: TaskPreview?, blurred: Boolean, 
     }
     Box(surface.clip(WindowCorners(corners.radius).shape()).drawWithContent {
         drawContent()
-        val amount = dim()
+        val amount = dimAmount()
         if (amount > 0f) drawRect(Color.Black.copy(alpha = amount))
     }.background(background), contentAlignment = Alignment.Center) {
+        val innerBlur = if (progressiveBlur && !blurred) Modifier.graphicsLayer { setHomeBlur(blurRadiusDp()) } else Modifier
         if (frame != null) {
             TaskPreviewImage(frame, null, blurred = true)
             // Stock task_view_blur_icon.png is 109x114 px at 3x (~36.3x38 dp).
@@ -1100,7 +1182,7 @@ internal fun TaskImage(task: RecentTask, frame: TaskPreview?, blurred: Boolean, 
             Illustration("recents/task_view_blur_icon.png", shield) {
                 PrivacyShieldFallback(shield)
             }
-        } else task.app?.let { AppIcon(it, 58.dp) }
+        } else task.app?.let { AppIcon(it, 58.dp, innerBlur) }
     }
 }
 

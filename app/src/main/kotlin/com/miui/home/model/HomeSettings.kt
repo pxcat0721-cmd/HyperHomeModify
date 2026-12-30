@@ -14,10 +14,44 @@ object Preference {
     const val SEARCH = "key_home_screen_search_bar"
     const val DOCK_ASSISTANT = "launcher_xiaoai_icon_status"
     const val DOCK_SEARCH = "launcher_search_icon_status"
+    const val DOCK_BAR = "dock_bar_enabled"
+    const val DOCK_BAR_HEIGHT = "dock_bar_height"
+    const val DOCK_BAR_WIDTH = "dock_bar_width"
+    const val DOCK_BAR_OFFSET = "dock_bar_offset"
+    const val LAYOUT_DOCK_MAX = "layout_dock_max"
+    const val LAYOUT_ICON_SCALE = "layout_icon_scale"
+    const val LAYOUT_TOP_PADDING = "layout_top_padding"
+    const val LAYOUT_BOTTOM_MARGIN = "layout_bottom_margin"
+    const val LAYOUT_VERTICAL_SPACING = "layout_vertical_spacing"
+    const val LAYOUT_DARK_MODE = "layout_dark_mode"
     const val SPEED = "miui_home_animation_rate"
     const val EFFECT = "screen_transition"
     const val SCALE = "iconCurrentScale"
     const val RECENTS = "recents_layout_style"
+    const val RECENTS_CARD_BLUR = "recents_card_blur"
+    const val RECENTS_FLAT_SWIPE = "recents_flat_swipe"
+    const val RECENTS_FREE_SCROLL = "recents_free_scroll"
+    const val RECENTS_CENTER_FIRST = "recents_center_first"
+    const val RECENTS_SCROLL_HAPTIC = "recents_scroll_haptic"
+    const val RECENTS_TITLE_PADDING = "recents_title_padding"
+    const val RECENTS_TITLE_CENTER = "recents_title_center"
+    const val RECENTS_CARD_RADIUS = "recents_card_radius"
+    const val RECENTS_CARD_SCALE = "recents_card_scale"
+    const val RECENTS_CARD_SCALE_LAND = "recents_card_scale_land"
+    const val RECENTS_CARD_SCALE_DELTA = "recents_card_scale_delta"
+    const val RECENTS_ALPHA_THRESHOLD = "recents_alpha_threshold"
+    const val RECENTS_ALPHA_RATE = "recents_alpha_rate"
+    const val RECENTS_DIM_THRESHOLD = "recents_dim_threshold"
+    const val RECENTS_DIM_RATE = "recents_dim_rate"
+    const val RECENTS_DIM_MAX = "recents_dim_max"
+    const val RECENTS_SHADOW_THRESHOLD = "recents_shadow_threshold"
+    const val RECENTS_SHADOW_RATE = "recents_shadow_rate"
+    const val RECENTS_CARD_OFFSET_Y = "recents_card_offset_y"
+    const val RECENTS_HIDE_CLEAR = "recents_hide_clear"
+    const val RECENTS_CLEAR_ALPHA = "recents_clear_alpha"
+    const val RECENTS_CLEAR_BOTTOM = "recents_clear_bottom"
+    const val RECENTS_HIDE_STATUS_BAR = "recents_hide_status_bar"
+    const val RECENTS_HIDE_STATUS_INSTANT = "recents_hide_status_instant"
     const val DRAWER_COLOR = "drawer_color"
     const val DRAWER_ALPHA = "drawer_alpha"
     const val DRAWER_CATEGORIES = "drawer_categories"
@@ -35,6 +69,10 @@ object Preference {
 
     val taskStyles = listOf("vertical", "horizontal", "stack")
     val tabletTaskStyles = taskStyles.take(2)
+    val scrollHaptics = listOf(
+        "0", "tap_light", "mesh_light", "popup_light", "scroll_edge",
+        "hold", "trigger_drawer", "flick_light", "pick_up",
+    )
     val pageEffects = linkedMapOf(
         "1" to "slide", "2" to "fade", "3" to "carousel", "5" to "page",
         "7" to "stack", "8" to "rotate", "4" to "cube",
@@ -49,6 +87,9 @@ object Preference {
         SPEED to listOf("0", "1", "2"),
         EFFECT to pageEffects.values.toList(),
         RECENTS to taskStyles,
+        RECENTS_SCROLL_HAPTIC to scrollHaptics,
+        LAYOUT_DOCK_MAX to listOf("0", "4", "5", "6", "7", "8"),
+        LAYOUT_DARK_MODE to listOf("system", "light", "dark"),
         DRAWER_COLOR to listOf("system", "light", "dark"),
         DRAWER_SCROLL to listOf("bar", "letters"),
     )
@@ -56,8 +97,95 @@ object Preference {
         LOCK to false, FILL to true, DOUBLE_TAP to false, ASSISTANT to true,
         DRAWER_CATEGORIES to true, SHOW_SUGGESTIONS to true, ADD_TO_HOME to true,
         COLOR_FILTER to false, COLOR_ANIMATION to false,
-        BADGES to true, AUTO_SEARCH to false, MEMORY to false, DOCK_ASSISTANT to true, DOCK_SEARCH to true
+        BADGES to true, AUTO_SEARCH to false, MEMORY to false, DOCK_ASSISTANT to true, DOCK_SEARCH to true,
+        DOCK_BAR to false,
+        RECENTS_CARD_BLUR to false, RECENTS_FLAT_SWIPE to false, RECENTS_FREE_SCROLL to false,
+        RECENTS_CENTER_FIRST to false, RECENTS_TITLE_CENTER to false, RECENTS_HIDE_CLEAR to false,
+        RECENTS_HIDE_STATUS_BAR to true, RECENTS_HIDE_STATUS_INSTANT to false,
     )
+
+    val floatRanges: Map<String, Pair<ClosedFloatingPointRange<Float>, Float>> = mapOf(
+        DOCK_BAR_HEIGHT to (56f..112f to 78f),
+        DOCK_BAR_WIDTH to (.55f..0.98f to .90f),
+        DOCK_BAR_OFFSET to (-24f..48f to 0f),
+        LAYOUT_ICON_SCALE to (.70f..1.30f to 1f),
+        LAYOUT_TOP_PADDING to (-40f..80f to 0f),
+        LAYOUT_BOTTOM_MARGIN to (-24f..80f to 0f),
+        LAYOUT_VERTICAL_SPACING to (-24f..40f to 0f),
+        RECENTS_TITLE_PADDING to (-50f..50f to 0f),
+        RECENTS_CARD_RADIUS to (0f..64f to 0f),
+        RECENTS_CARD_SCALE to (.75f..1.20f to 1f),
+        RECENTS_CARD_SCALE_LAND to (.75f..1.40f to 1f),
+        RECENTS_CARD_SCALE_DELTA to (.05f..0.45f to .20f),
+        RECENTS_ALPHA_THRESHOLD to (.05f..0.80f to .40f),
+        RECENTS_ALPHA_RATE to (1f..12f to 4f),
+        RECENTS_DIM_THRESHOLD to (.05f..0.60f to .23f),
+        RECENTS_DIM_RATE to (.5f..8f to 2.5f),
+        RECENTS_DIM_MAX to (0f..0.90f to .50f),
+        RECENTS_SHADOW_THRESHOLD to (.05f..0.60f to .15f),
+        RECENTS_SHADOW_RATE to (1f..16f to 8f),
+        RECENTS_CARD_OFFSET_Y to (-80f..80f to 0f),
+        RECENTS_CLEAR_ALPHA to (.10f..1f to 1f),
+        RECENTS_CLEAR_BOTTOM to (0f..80f to 16f),
+    )
+
+    const val DOCK_HEIGHT_MIN = 56f
+    const val DOCK_HEIGHT_MAX = 112f
+    const val DOCK_HEIGHT_DEFAULT = 78f
+    const val DOCK_WIDTH_MIN = .55f
+    const val DOCK_WIDTH_MAX = .98f
+    const val DOCK_WIDTH_DEFAULT = .90f
+    const val DOCK_OFFSET_MIN = -24f
+    const val DOCK_OFFSET_MAX = 48f
+    const val DOCK_OFFSET_DEFAULT = 0f
+}
+
+data class LayoutTune(
+    val dockMax: Int = 0,
+    val iconScale: Float = 1f,
+    val topPaddingDp: Float = 0f,
+    val bottomMarginDp: Float = 0f,
+    val verticalSpacingDp: Float = 0f,
+    val darkMode: String = "system",
+) {
+    fun dockCapacity(columns: Int): Int = if (dockMax in 4..8) dockMax else maxOf(columns, 5)
+
+    companion object {
+        val Default = LayoutTune()
+    }
+}
+
+data class RecentsTune(
+    val cardBlur: Boolean = false,
+    val flatSwipe: Boolean = false,
+    val freeScroll: Boolean = false,
+    val centerFirst: Boolean = false,
+    val scrollHaptic: String = "0",
+    val titlePaddingDp: Float = 0f,
+    val titleCenter: Boolean = false,
+    val cardRadiusDp: Float = 0f,
+    val cardScale: Float = 1f,
+    val cardScaleLand: Float = 1f,
+    val cardScaleDelta: Float = .20f,
+    val alphaThreshold: Float = .40f,
+    val alphaRate: Float = 4f,
+    val dimThreshold: Float = .23f,
+    val dimRate: Float = 2.5f,
+    val dimMax: Float = .50f,
+    val shadowThreshold: Float = .15f,
+    val shadowRate: Float = 8f,
+    val cardOffsetYDp: Float = 0f,
+    val hideClear: Boolean = false,
+    val clearAlpha: Float = 1f,
+    val clearBottomDp: Float = 16f,
+    val hideStatusBar: Boolean = true,
+    val hideStatusBarInstant: Boolean = false,
+) {
+    val customShadowThreshold get() = shadowThreshold != Default.shadowThreshold
+
+    companion object {
+        val Default = RecentsTune()
+    }
 }
 
 data class HomeState(
@@ -103,6 +231,51 @@ data class HomeState(
 
     val simple get() = mode == "elderlyMan"
     val locked get() = enabled(Preference.LOCK)
+    val dockBar get() = enabled(Preference.DOCK_BAR)
+    val dockBarHeight get() = floatSetting(Preference.DOCK_BAR_HEIGHT)
+    val dockBarWidth get() = floatSetting(Preference.DOCK_BAR_WIDTH)
+    val dockBarOffset get() = floatSetting(Preference.DOCK_BAR_OFFSET)
+
+    val layoutTune: LayoutTune get() = LayoutTune(
+        dockMax = get(Preference.LAYOUT_DOCK_MAX).toIntOrNull()?.takeIf { it in 4..8 } ?: 0,
+        iconScale = floatSetting(Preference.LAYOUT_ICON_SCALE),
+        topPaddingDp = floatSetting(Preference.LAYOUT_TOP_PADDING),
+        bottomMarginDp = floatSetting(Preference.LAYOUT_BOTTOM_MARGIN),
+        verticalSpacingDp = floatSetting(Preference.LAYOUT_VERTICAL_SPACING),
+        darkMode = get(Preference.LAYOUT_DARK_MODE),
+    )
+
+    fun floatSetting(key: String): Float {
+        val (range, fallback) = Preference.floatRanges.getValue(key)
+        return get(key).toFloatOrNull()?.coerceIn(range.start, range.endInclusive) ?: fallback
+    }
+
+    val recentsTune: RecentsTune get() = RecentsTune(
+        cardBlur = enabled(Preference.RECENTS_CARD_BLUR),
+        flatSwipe = enabled(Preference.RECENTS_FLAT_SWIPE),
+        freeScroll = enabled(Preference.RECENTS_FREE_SCROLL),
+        centerFirst = enabled(Preference.RECENTS_CENTER_FIRST),
+        scrollHaptic = get(Preference.RECENTS_SCROLL_HAPTIC),
+        titlePaddingDp = floatSetting(Preference.RECENTS_TITLE_PADDING),
+        titleCenter = enabled(Preference.RECENTS_TITLE_CENTER),
+        cardRadiusDp = floatSetting(Preference.RECENTS_CARD_RADIUS),
+        cardScale = floatSetting(Preference.RECENTS_CARD_SCALE),
+        cardScaleLand = floatSetting(Preference.RECENTS_CARD_SCALE_LAND),
+        cardScaleDelta = floatSetting(Preference.RECENTS_CARD_SCALE_DELTA),
+        alphaThreshold = floatSetting(Preference.RECENTS_ALPHA_THRESHOLD),
+        alphaRate = floatSetting(Preference.RECENTS_ALPHA_RATE),
+        dimThreshold = floatSetting(Preference.RECENTS_DIM_THRESHOLD),
+        dimRate = floatSetting(Preference.RECENTS_DIM_RATE),
+        dimMax = floatSetting(Preference.RECENTS_DIM_MAX),
+        shadowThreshold = floatSetting(Preference.RECENTS_SHADOW_THRESHOLD),
+        shadowRate = floatSetting(Preference.RECENTS_SHADOW_RATE),
+        cardOffsetYDp = floatSetting(Preference.RECENTS_CARD_OFFSET_Y),
+        hideClear = enabled(Preference.RECENTS_HIDE_CLEAR),
+        clearAlpha = floatSetting(Preference.RECENTS_CLEAR_ALPHA),
+        clearBottomDp = floatSetting(Preference.RECENTS_CLEAR_BOTTOM),
+        hideStatusBar = enabled(Preference.RECENTS_HIDE_STATUS_BAR),
+        hideStatusBarInstant = enabled(Preference.RECENTS_HIDE_STATUS_INSTANT),
+    )
     val maximumScale get() = when (workspace.grid.columns) {
         3 -> .72f
         4 -> .69f
@@ -139,6 +312,7 @@ data class HomeState(
             Preference.DRAWER_SCROLL -> "letters"
             Preference.SCALE -> defaultScale.toString()
             Preference.DRAWER_ALPHA -> "1"
+            in Preference.floatRanges -> Preference.floatRanges.getValue(key).second.toString()
             else -> Preference.choices[key]?.first() ?: Preference.toggles[key]?.toString().orEmpty()
         }
     }
@@ -191,12 +365,14 @@ data class HomeState(
 
     fun setting(key: String, value: String): HomeState? {
         if (laptop && (key == Preference.MODE || key == Preference.GRID)) return null
-        if (key !in Preference.toggles && key !in Preference.choices && key !in setOf(
+        if (key !in Preference.toggles && key !in Preference.choices && key !in Preference.floatRanges && key !in setOf(
                 Preference.GRID, Preference.SCALE, Preference.DRAWER_ALPHA)) return null
         if (get(key) == value) return this
         if (key == Preference.GRID) {
-            val grid = Grid.parse(value) ?: return null
-            if (grid.columns !in 3..8 || grid.rows !in 4..12) return null
+            val parsed = Grid.parse(value) ?: return null
+            if (parsed.columns !in 3..8 || parsed.rows !in 4..12) return null
+            val grid = if (workspace.grid.dockCapacity > 8) parsed.copy(dockCapacity = workspace.grid.dockCapacity)
+                else parsed.copy(dockCapacity = layoutTune.dockCapacity(parsed.columns))
             val next = copy(workspace = workspace.changeGrid(grid))
             return if (kotlin.math.abs(iconScale - defaultScale) < .001f)
                 next.copy(preferences = preferences - Preference.SCALE) else next
@@ -204,11 +380,22 @@ data class HomeState(
         val valid = when (key) {
             Preference.DRAWER_ALPHA -> value.toFloatOrNull()?.let { it in 0f..1f } == true
             Preference.SCALE -> value.toFloatOrNull()?.let { it in .52f..maximumScale } == true
+            in Preference.floatRanges -> {
+                val range = Preference.floatRanges.getValue(key).first
+                value.toFloatOrNull()?.let { it in range } == true
+            }
             in Preference.toggles -> value.toBooleanStrictOrNull() != null
             else -> value in Preference.choices[key].orEmpty()
         }
         if (!valid) return null
         val updated = preferences + (key to value)
+        if (key == Preference.LAYOUT_DOCK_MAX) {
+            val customMax = value.toIntOrNull()?.takeIf { it in 4..8 } ?: 0
+            val capacity = if (customMax > 0) customMax else maxOf(workspace.grid.columns, 5)
+            val resized = if (workspace.grid.dockCapacity > 8 || workspace.grid.dockCapacity == capacity) workspace
+                else workspace.changeGrid(workspace.grid.copy(dockCapacity = capacity))
+            return copy(workspace = resized, preferences = updated)
+        }
         if (key != Preference.MODE) return copy(preferences = updated)
         val layout = when {
             value == "elderlyMan" -> (savedLayouts[value] ?: workspace).simpleLayout()

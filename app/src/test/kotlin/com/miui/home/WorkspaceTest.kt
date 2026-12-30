@@ -1522,4 +1522,152 @@ class WorkspaceTest {
         assertTrue(motion.overviewSettle(0.1f, initialVelocity = 3f) > motion.overviewSettle(0.1f, initialVelocity = 0f))
         assertTrue(motion.overviewSettle(0.4f, initialVelocity = 0f) > 1f)
     }
+
+    @Test
+    fun phoneDockBarRespectsPreferencesBoundsAndUnlockProjection() {
+        val screen = androidx.compose.ui.unit.IntSize(1224, 2912)
+        val base = HomeState(Workspace(phone))
+        assertFalse(base.dockBar)
+        assertNull(Geometry(screen, 3.25f, 146, 65, base, unit = 3f).phoneDockPlate)
+
+        assertNull(base.setting(Preference.DOCK_BAR_HEIGHT, "NaN"))
+        assertNull(base.setting(Preference.DOCK_BAR_HEIGHT, "10"))
+        assertNull(base.setting(Preference.DOCK_BAR_WIDTH, "1.5"))
+        assertNull(base.setting(Preference.DOCK_BAR_OFFSET, "-100"))
+
+        val configured = base
+            .setting(Preference.DOCK_BAR, "true")!!
+            .setting(Preference.DOCK_BAR_HEIGHT, "90")!!
+            .setting(Preference.DOCK_BAR_WIDTH, "0.8")!!
+            .setting(Preference.DOCK_BAR_OFFSET, "12")!!
+        val metrics = Geometry(screen, 3.25f, 146, 65, configured, unit = 3f)
+        val plate = requireNotNull(metrics.phoneDockPlate)
+        assertEquals(270f, plate.height, 0.01f)
+        assertEquals(1224f * 0.8f, plate.width, 0.01f)
+        assertEquals(metrics.dockY - 36f, plate.center.y, 0.01f)
+        assertEquals(metrics.dockCenterX, plate.center.x, 0.01f)
+
+        val lowered = metrics.phoneDockPlate(90f, 0.8f, -500f)
+        assertEquals(screen.height.toFloat(), lowered.bottom, 0.01f)
+        assertNull(Geometry(screen, 3.25f, 146, 65, configured, unit = 3f, padIcon = 180f).phoneDockPlate)
+        assertNull(Geometry(screen, 3.25f, 146, 65, configured.setting(Preference.MODE, "elderlyMan")!!, unit = 3f).phoneDockPlate)
+
+        val unlockOff = UnlockProjection(Geometry(screen, 3.25f, 146, 65, base, unit = 3f), emptyList(), false, false, false)
+        val unlockOn = UnlockProjection(metrics, emptyList(), false, false, false)
+        assertEquals(unlockOff.size + 1, unlockOn.size)
+        assertTrue(unlockOn.depth(UnlockProjection.DOCK_BAR).isFinite())
+    }
+
+    @Test
+    fun recentsEnhancementsPreserveDefaultsAndApplyCustomParameters() {
+        val base = HomeState(Workspace(phone))
+        assertEquals(RecentsTune.Default, base.recentsTune)
+        assertNull(base.setting(Preference.RECENTS_CARD_SCALE, "NaN"))
+        assertNull(base.setting(Preference.RECENTS_CARD_SCALE, "3.0"))
+        assertNull(base.setting(Preference.RECENTS_SCROLL_HAPTIC, "unknown"))
+        assertNull(base.setting(Preference.RECENTS_CLEAR_ALPHA, "0.0"))
+
+        val tuned = base
+            .setting(Preference.RECENTS_CARD_BLUR, "true")!!
+            .setting(Preference.RECENTS_FLAT_SWIPE, "true")!!
+            .setting(Preference.RECENTS_FREE_SCROLL, "true")!!
+            .setting(Preference.RECENTS_CENTER_FIRST, "true")!!
+            .setting(Preference.RECENTS_SCROLL_HAPTIC, "tap_light")!!
+            .setting(Preference.RECENTS_CARD_SCALE, "1.1")!!
+            .setting(Preference.RECENTS_CARD_SCALE_LAND, "1.2")!!
+            .setting(Preference.RECENTS_CARD_SCALE_DELTA, "0.3")!!
+            .setting(Preference.RECENTS_ALPHA_THRESHOLD, "0.3")!!
+            .setting(Preference.RECENTS_ALPHA_RATE, "5.0")!!
+            .setting(Preference.RECENTS_DIM_THRESHOLD, "0.2")!!
+            .setting(Preference.RECENTS_DIM_RATE, "3.0")!!
+            .setting(Preference.RECENTS_DIM_MAX, "0.8")!!
+            .setting(Preference.RECENTS_SHADOW_THRESHOLD, "0.25")!!
+            .setting(Preference.RECENTS_SHADOW_RATE, "4.0")!!
+            .setting(Preference.RECENTS_CARD_OFFSET_Y, "20")!!
+            .setting(Preference.RECENTS_HIDE_CLEAR, "true")!!
+            .setting(Preference.RECENTS_HIDE_STATUS_BAR, "true")!!
+            .setting(Preference.RECENTS_HIDE_STATUS_INSTANT, "true")!!
+
+        val stockLayout = RecentLayout("stack", 1080f, 2400f, 3f)
+        val customLayout = RecentLayout("stack", 1080f, 2400f, 3f, tune = tuned.recentsTune)
+        val customLand = RecentLayout("stack", 2400f, 1080f, 3f, tune = tuned.recentsTune)
+
+        // Center first card
+        assertEquals(1, stockLayout.firstPage(false, 4))
+        assertEquals(0, customLayout.firstPage(false, 4))
+
+        // Scale, landscape scale, scale delta, bottom offset
+        assertEquals(.7f * 1.1f, customLayout.scale, 0.0001f)
+        assertEquals(.5f * 1.2f, customLand.scale, 0.0001f)
+        assertEquals(1f - 0.3f * 0.5f, customLayout.magnification(-0.5f), 0.0001f)
+        assertEquals(stockLayout.centerY - 60f, customLayout.centerY, 0.001f)
+
+        // Progressive card blur off by default, ramps on background cards when enabled
+        assertEquals(0f, stockLayout.cardBlurProgress(-0.4f), 0.0001f)
+        assertEquals(0f, customLayout.cardBlurProgress(-0.15f), 0.0001f)
+        assertTrue(customLayout.cardBlurProgress(-0.35f) > 0.5f)
+
+        // Custom dimming and shadow falloff
+        assertEquals(0.8f * ((0.4f - 0.2f) * 3f).coerceIn(0f, 1f), customLayout.cardDim(-0.4f), 0.0001f)
+        assertEquals(1f - ((0.35f - 0.25f) * 4f), customLayout.shadowAlpha(-0.35f), 0.0001f)
+
+        // Flat swipe translates without scaling
+        val flat = com.miui.home.recents.cardSwipeTransform(-200f, 1000f, stack = true, flatSwipe = true)
+        assertEquals(-200f, flat.translationY, 0.0001f)
+        assertEquals(1f, flat.scale, 0.0001f)
+        assertEquals(1f, flat.alpha, 0.0001f)
+
+        // Stepless scrolling stays at fractional page without snapping
+        val stockFling = com.miui.home.recents.RecentFling(stockLayout, 1.37f, 0f, 4)
+        val freeFling = com.miui.home.recents.RecentFling(customLayout, 1.37f, 0f, 4)
+        assertEquals(1f, stockFling.target, 0.0001f)
+        assertEquals(1.37f, freeFling.target, 0.0001f)
+    }
+
+    @Test
+    fun customDesktopLayoutPreservesDockCapacityAndAppliesSpacingScaleAndTheme() {
+        val screen = androidx.compose.ui.unit.IntSize(1224, 2912)
+        val dockItems = List(7) { item(20L + it, it).copy(cell = Cell(0, it, 0, HOTSEAT)) }
+        val base = HomeState(Workspace(phone))
+        assertEquals(LayoutTune.Default, base.layoutTune)
+        assertNull(base.setting(Preference.LAYOUT_DOCK_MAX, "9"))
+        assertNull(base.setting(Preference.LAYOUT_ICON_SCALE, "2.5"))
+        assertNull(base.setting(Preference.LAYOUT_DARK_MODE, "amoled"))
+
+        val expanded = base
+            .setting(Preference.LAYOUT_DOCK_MAX, "7")!!
+            .setting(Preference.GRID, "5x8")!!
+            .setting(Preference.LAYOUT_ICON_SCALE, "1.12")!!
+            .setting(Preference.LAYOUT_TOP_PADDING, "20")!!
+            .setting(Preference.LAYOUT_BOTTOM_MARGIN, "18")!!
+            .setting(Preference.LAYOUT_VERTICAL_SPACING, "8")!!
+            .setting(Preference.LAYOUT_DARK_MODE, "dark")!!
+        assertEquals(Grid(5, 8, dockCapacity = 7), expanded.workspace.grid)
+        assertEquals("dark", expanded.layoutTune.darkMode)
+
+        // Adding 7 dock items fits cleanly, and shrinking dock max relocates overflow safely.
+        val populated = expanded.copy(workspace = Workspace(expanded.workspace.grid, items = dockItems))
+        assertEquals(7, populated.workspace.items.count { it.inDock })
+        val shrunk = populated.setting(Preference.LAYOUT_DOCK_MAX, "5")!!
+        assertEquals(5, shrunk.workspace.grid.dockCapacity)
+        assertEquals(5, shrunk.workspace.items.count { it.inDock })
+        assertEquals(2, shrunk.workspace.items.count { it.onDesktop })
+        assertConsistent(shrunk.workspace)
+
+        // Spacing, icon scale, and crowded dock icon sizing in Geometry.
+        val stockGeo = Geometry(screen, 3.25f, 146, 65, base, unit = 3f)
+        val scaledGeo = Geometry(screen, 3.25f, 146, 65, base.setting(Preference.LAYOUT_ICON_SCALE, "1.15")!!, unit = 3f)
+        val topGeo = Geometry(screen, 3.25f, 146, 65, base.setting(Preference.LAYOUT_TOP_PADDING, "24")!!, unit = 3f)
+        val bottomGeo = Geometry(screen, 3.25f, 146, 65, base.setting(Preference.LAYOUT_BOTTOM_MARGIN, "20")!!, unit = 3f)
+        val tallerRows = Geometry(screen, 3.25f, 146, 65, base.setting(Preference.LAYOUT_VERTICAL_SPACING, "10")!!, unit = 3f)
+        val tighterRows = Geometry(screen, 3.25f, 146, 65, base.setting(Preference.LAYOUT_VERTICAL_SPACING, "-10")!!, unit = 3f)
+        assertTrue(scaledGeo.icon > stockGeo.icon)
+        assertTrue(topGeo.top > stockGeo.top)
+        assertTrue(bottomGeo.dockY < stockGeo.dockY)
+        assertTrue(tallerRows.rowHeight > stockGeo.rowHeight)
+        assertTrue(tighterRows.rowHeight < stockGeo.rowHeight)
+        assertTrue(tallerRows.top + tallerRows.rowHeight * phone.rows <= tallerRows.dockY - tallerRows.dockHeight / 2f + 1f)
+        assertTrue(scaledGeo.dockIcon(7) < scaledGeo.icon)
+        assertEquals(stockGeo.icon, stockGeo.dockIcon(4), 0.01f)
+    }
 }

@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalDensity
-import com.miui.home.launcher.Launcher
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,6 +120,8 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
         var removeShortcut by remember { mutableStateOf<AppEntry?>(null) }
         val groups = if (titleId == R.string.drawer_cats) drawerCategories(catalog) else emptyList()
         var privacy by rememberSaveable { mutableStateOf(false) }
+        var dockSettings by rememberSaveable { mutableStateOf(false) }
+        var customLayout by rememberSaveable { mutableStateOf(false) }
         fun openPrivacy() {
             val target = privacySettings()
             if (target == null) privacy = true else launchSettings(target)
@@ -129,6 +130,20 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             BackHandler { privacy = false }
             SettingsScaffold(stringResource(R.string.blur_preview), { privacy = false }) {
                 privacyApps(state, catalog)
+            }
+            return
+        }
+        if (dockSettings) {
+            BackHandler { dockSettings = false }
+            SettingsScaffold(stringResource(R.string.dock_bar), { dockSettings = false }) {
+                item { DockSettings(state, catalog) }
+            }
+            return
+        }
+        if (customLayout) {
+            BackHandler { customLayout = false }
+            SettingsScaffold(stringResource(R.string.custom_layout), { customLayout = false }) {
+                layoutSettings(state, singleLineMargin)
             }
             return
         }
@@ -194,7 +209,7 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             }) { category = null }
         }) {
             when (titleId) {
-                R.string.home -> homeSettings(state, ::openPrivacy)
+                R.string.home -> homeSettings(state, ::openPrivacy, { dockSettings = true }, { customLayout = true })
                 R.string.mode -> modeSettings(state, drawerOnly, nextMode ?: state.mode,
                     open = { action -> drawerPage.launch(Intent("$packageName.action.$action").setPackage(packageName)) },
                     select = { nextMode = it })
@@ -241,6 +256,7 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                             onClick = ::openPrivacy,
                         )
                     }
+                    if (!tablet) recentsEnhancementSettings(state, singleLineMargin)
                 }
                 else -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -267,7 +283,9 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
     @Composable
     protected open fun AdditionalSettings(state: HomeState, catalog: Catalog) = Unit
 
-    private fun LazyListScope.homeSettings(state: HomeState, openPrivacy: () -> Unit) {
+    private fun LazyListScope.homeSettings(
+        state: HomeState, openPrivacy: () -> Unit, openDock: () -> Unit, openLayout: () -> Unit,
+    ) {
         settingsCard(R.string.home_settings) {
             if (!state.laptop) PreferenceRow(stringResource(R.string.mode), settingLabel(Preference.MODE, state.mode)) {
                 route(AllAppsSettingsActivity::class.java)
@@ -301,10 +319,15 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                 }
             } else {
                 Choice(state, Preference.NO_WORD, R.string.no_word)
-                PreferenceRow(stringResource(R.string.grid), settingLabel(Preference.GRID, state.get(Preference.GRID))) {
-                    launchSettings(Intent(Intent.ACTION_MAIN).setClass(this@SettingsScreen, Launcher::class.java)
-                        .addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra(Launcher.GRID_PICKER, true))
+                if (!state.simple) {
+                    PreferenceRow(
+                        stringResource(R.string.custom_layout),
+                        settingLabel(Preference.GRID, state.get(Preference.GRID)),
+                    ) { openLayout() }
+                    PreferenceRow(
+                        stringResource(R.string.dock_bar),
+                        stringResource(if (state.dockBar) R.string.on else R.string.off),
+                    ) { openDock() }
                 }
             }
         }

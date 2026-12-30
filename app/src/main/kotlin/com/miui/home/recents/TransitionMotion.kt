@@ -1,6 +1,7 @@
 package com.miui.home.recents
 
 import androidx.compose.animation.core.CubicBezierEasing
+import com.miui.home.model.RecentsTune
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -35,11 +36,15 @@ internal fun cardSwipeTransform(
     cardHeight: Float,
     stack: Boolean,
     canLock: Boolean = true,
+    flatSwipe: Boolean = false,
 ): CardSwipePose {
     val height = cardHeight.coerceAtLeast(1f)
     if (dy >= 0f) {
         val divisor = if (canLock) 3f else 6f
         return CardSwipePose(translationY = dy / divisor, scale = 1f, alpha = 1f)
+    }
+    if (flatSwipe) {
+        return CardSwipePose(translationY = dy, scale = 1f, alpha = 1f)
     }
     val progress = dy / height
     return if (stack) {
@@ -465,6 +470,7 @@ internal class PadTaskGrid(
 internal class RecentLayout(
     style: String?, val width: Float, val height: Float, val unit: Float, buttons: Boolean = false,
     val pad: PadTaskGrid? = null,
+    val tune: RecentsTune = RecentsTune.Default,
 ) {
     val stack = pad == null && style == "stack"
     val vertical = pad == null && style == "vertical"
@@ -475,12 +481,12 @@ internal class RecentLayout(
     private val keyStack = buttons && stack && !wide && !landscape
     val scale = when {
         pad != null -> pad.scale
-        keyStack -> .68f
+        keyStack -> (.68f * tune.cardScale).coerceIn(.35f, .92f)
         vertical -> if (wide) .313f else .434f
         stack -> when {
-            wide -> .65f
-            landscape -> .5f
-            else -> .7f
+            wide -> (.65f * tune.cardScale).coerceIn(.35f, .92f)
+            landscape -> (.5f * tune.cardScaleLand).coerceIn(.30f, .88f)
+            else -> (.7f * tune.cardScale).coerceIn(.35f, .92f)
         }
         wide -> .387f
         landscape -> .48f
@@ -507,7 +513,7 @@ internal class RecentLayout(
     }
 
     val stride = if (stack) cardWidth else cardWidth + 15f * unit
-    val centerY = height * when {
+    private val baseCenterY = height * when {
         stack && wide -> .48f
         landscape -> .45f
         keyStack -> .485f
@@ -515,6 +521,7 @@ internal class RecentLayout(
         wide -> .499f
         else -> .52f
     }
+    val centerY = if (pad == null && !vertical) baseCenterY - tune.cardOffsetYDp * unit else baseCenterY
 
     private val compact = wide || landscape
     private val perspective = if (compact) 8f * .75714284f else 8f
@@ -536,7 +543,7 @@ internal class RecentLayout(
     }
 
     fun firstPage(fromHome: Boolean, count: Int): Int =
-        if (fromHome || vertical || pad != null || count < 2) 0 else 1
+        if (fromHome || vertical || pad != null || count < 2 || tune.centerFirst) 0 else 1
 
     // The stack fans out faster when pulled from its narrow, exposed edge.
     fun dragPage(start: Float, downX: Float, x: Float, lastPage: Int): Float {
@@ -567,21 +574,31 @@ internal class RecentLayout(
     /** Matches StackListLayoutCalculator._getAlpha smoothstep falloff. */
     fun cardAlpha(depth: Float): Float {
         if (!stack) return 1f
-        val t = 1f - ((-depth - .4f) * 4f).coerceIn(0f, 1f)
+        val t = 1f - ((-depth - tune.alphaThreshold) * tune.alphaRate).coerceIn(0f, 1f)
         if (t < .01f) return 0f
         if (t >= 1f) return 1f
         return t * t * (3f - 2f * t)
     }
 
+    /** Progressive card thumbnail blur synced with card depth when enabled. */
+    fun cardBlurProgress(depth: Float): Float {
+        if (!stack || !tune.cardBlur) return 0f
+        val start = (tune.alphaThreshold - .15f).coerceAtLeast(.18f)
+        return ((-depth - start) * tune.alphaRate).coerceIn(0f, 1f)
+    }
+
+    fun cardDim(depth: Float): Float =
+        tune.dimMax * ((-depth - tune.dimThreshold) * tune.dimRate).coerceIn(0f, 1f)
+
     /** Matches StackListLayoutCalculator._getShadowAlpha. */
     fun shadowAlpha(depth: Float, highLevel: Boolean = true): Float {
         if (!stack) return 0f
-        val threshold = if (highLevel) .15f else .23f
-        val value = 1f - ((-depth - threshold) * 8f).coerceIn(0f, 1f)
+        val threshold = if (tune.customShadowThreshold) tune.shadowThreshold else if (highLevel) .15f else .23f
+        val value = 1f - ((-depth - threshold) * tune.shadowRate).coerceIn(0f, 1f)
         return if (value < .01f) 0f else value
     }
 
-    fun magnification(depth: Float) = 1f + depth * .2f
+    fun magnification(depth: Float) = (1f + depth * tune.cardScaleDelta).coerceAtLeast(.1f)
 
     fun shift(index: Float, page: Float, depth: Float): Float {
         if (!stack) return (page - index) * stride
@@ -602,9 +619,14 @@ internal class RecentLayout(
 internal class RecentFling(layout: RecentLayout, private val start: Float, pixelsPerSecond: Float, lastPage: Int) {
     private val speed = if (layout.stack) pixelsPerSecond * 2f else pixelsPerSecond
     private val minimumSpeed = 45f
-    private val decelerate = abs(speed) >= 1000f && start in 0f..lastPage.toFloat()
+    private val free = layout.tune.freeScroll
+    private val decelerate = abs(speed) >= (if (free) 240f else 1000f) && start in 0f..lastPage.toFloat()
     private val projection = if (decelerate) (speed - sign(speed) * minimumSpeed) / 4.2f else 0f
-    val target = (start + projection / layout.stride).roundToInt().coerceIn(0, lastPage).toFloat()
+    val target = if (free) {
+        (start + projection / layout.stride).coerceIn(0f, lastPage.toFloat())
+    } else {
+        (start + projection / layout.stride).roundToInt().coerceIn(0, lastPage).toFloat()
+    }
     val velocity = speed / layout.stride
     private val travel = (target - start) * layout.stride
     private val rate = if (travel * speed > 0f && decelerate) (abs(speed) - minimumSpeed) / abs(travel) else 0f

@@ -377,6 +377,16 @@ internal fun EditHandle(ui: Interactions, item: Item, rect: Rect, metrics: Geome
 fun Hotseat(ui: Interactions, state: HomeState, catalog: Catalog, metrics: Geometry, expandedFolder: Long?) {
     val dock = rememberVisibleChildren(state, catalog, HOTSEAT)
     if (metrics.tablet) DesktopDock(ui, metrics, dock.size)
+    else metrics.phoneDockPlate?.let { plate ->
+        val radius = (plate.height * .31f / metrics.density).dp
+        WorkspaceGlass(
+            Modifier.at(plate, metrics).graphicsLayer {
+                ui.activity.userPresent?.project(this, UnlockProjection.DOCK_BAR)
+            },
+            radius,
+            RoundedRectangle(radius),
+        ) {}
+    }
     if (metrics.divider || metrics.mirror != null) RelayDock(ui, catalog, metrics, dock.size)
     val badges by ui.home.badges.collectAsStateWithLifecycle()
     val downloads by ui.home.downloads.collectAsStateWithLifecycle()

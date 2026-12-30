@@ -22,6 +22,7 @@ internal class UnlockProjection(
     companion object {
         const val INDICATOR = Long.MIN_VALUE
         const val SEARCH = Long.MIN_VALUE + 1
+        const val DOCK_BAR = Long.MIN_VALUE + 2
     }
 
     class Target(val delta: Offset, val initialZ: Float)
@@ -62,6 +63,7 @@ internal class UnlockProjection(
         }
         add(INDICATOR, Offset(pivot.x, metrics.indicatorY))
         if (metrics.fullSearch) add(SEARCH, Offset(pivot.x, metrics.searchY), 3)
+        metrics.phoneDockPlate?.let { add(DOCK_BAR, it.center) }
     }
 
     fun remaining(seconds: Float) = 1f - spring.progress(seconds)

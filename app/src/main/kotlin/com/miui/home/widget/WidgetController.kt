@@ -511,7 +511,7 @@ class WidgetController(
 }
 
 @Composable
-internal fun WidgetBackground(modifier: Modifier, radius: Dp, dark: Boolean = androidx.compose.foundation.isSystemInDarkTheme()) {
+internal fun WidgetBackground(modifier: Modifier, radius: Dp, dark: Boolean = com.miui.home.ui.isHomeDarkTheme()) {
     WorkspaceGlass(modifier, radius, token = if (dark) widgetDarkGlass else widgetLightGlass,
         classic = ClassicBlur.Widget, dark = dark) {}
 }
@@ -570,7 +570,7 @@ fun HostedWidget(
         val defaultRadius = androidx.compose.ui.res.dimensionResource(android.R.dimen.system_app_widget_background_radius)
         val radius = if (metadata != null) workspaceRadius(item, width, height)
             else minOf(defaultRadius, minOf(width, height) * .5f)
-        val dark = darkOnly || androidx.compose.foundation.isSystemInDarkTheme()
+        val dark = darkOnly || com.miui.home.ui.isHomeDarkTheme()
         val pad = geometry?.takeIf { it.tablet && metadata != null }
         // Use a full-size remote view in split mode. Only its final layer shrinks
         // with the stage, so the provider does not drop lines or change layouts.

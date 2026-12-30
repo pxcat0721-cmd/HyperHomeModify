@@ -5,6 +5,8 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,6 +27,28 @@ internal class HomeHaptics(private val app: HomeApplication) {
         SECTION(5, 5, VibrationEffect.EFFECT_TICK),
         HOLD(0, 0, VibrationEffect.EFFECT_CLICK),
         LIGHT(-1, -1, VibrationEffect.EFFECT_TICK),
+    }
+
+    // MIUI HapticFeedbackConstants values matching MIUI_TAP_LIGHT..MIUI_HOLD.
+    enum class ScrollStyle(val key: String, val constant: Int, val fallback: Effect) {
+        TAP_LIGHT("tap_light", 268435458, Effect.LIGHT),
+        MESH_LIGHT("mesh_light", 268435463, Effect.SECTION),
+        POPUP_LIGHT("popup_light", 268435466, Effect.SELECT),
+        SCROLL_EDGE("scroll_edge", 268435468, Effect.LIGHT),
+        HOLD("hold", 268435471, Effect.HOLD),
+        TRIGGER_DRAWER("trigger_drawer", 268435469, Effect.RECENTS),
+        FLICK_LIGHT("flick_light", 268435470, Effect.SELECT),
+        PICK_UP("pick_up", 268435467, Effect.RECENTS),
+    }
+
+    @Suppress("DEPRECATION")
+    fun playScroll(view: View?, styleKey: String) {
+        val style = ScrollStyle.entries.firstOrNull { it.key == styleKey } ?: return
+        if (Settings.System.getInt(app.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return
+        val handled = view != null && runCatching {
+            view.performHapticFeedback(style.constant, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+        }.getOrDefault(false)
+        if (!handled) play(style.fallback)
     }
 
     @Suppress("DEPRECATION")

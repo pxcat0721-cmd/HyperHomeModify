@@ -25,12 +25,13 @@ class SettingsSearchProvider : HomeProvider() {
         }
         add(R.string.home_settings)
         add(R.string.personal_assistant)
-        add(R.string.grid)
         add(R.string.fill_gaps)
         add(R.string.down)
         add(R.string.lock_full)
         add(R.string.double_tap)
         add(R.string.no_word)
+        add(R.string.custom_layout)
+        add(R.string.dock_bar)
         add(R.string.speed)
         val modes = ".action.ALL_APPS_SETTINGS"
         add(R.string.mode, modes)
