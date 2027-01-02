@@ -38,6 +38,7 @@ class SplitScreen {
     private val stage = MutableStateFlow<SplitStage?>(null)
     internal val homeStage = stage.asStateFlow()
     private val committedState = MutableStateFlow(-1)
+    internal val splitState = committedState.asStateFlow()
     private var pair: SplitPair? = null
     internal var swipe: SplitSwipe? = null
         private set

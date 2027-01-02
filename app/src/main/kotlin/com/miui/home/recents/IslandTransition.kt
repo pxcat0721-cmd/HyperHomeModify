@@ -142,6 +142,7 @@ internal class IslandTransition(
     private val element: SurfaceControl?,
     private val closing: ValueAnimator,
     private val render: ((WindowPose, Float) -> Unit)?,
+    private val onReopen: ((WindowSample) -> Unit)? = null,
     private val finish: (Boolean) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -197,6 +198,7 @@ internal class IslandTransition(
         app.wallpaperMotion.animateTo(WallpaperMotion.APP)
         val to = WindowPose.frame(RectF(screen), app.screenCorners(), 1f)
         val source = WindowSample(from, 0f, request.velocity)
+        onReopen?.invoke(source)
         val curve = app.state.value?.animationCurve ?: com.miui.home.model.AnimationCurveConfig.Default
         val spring = TransitionMotion(true, .5f, curve = curve)
         val durationScale = app.state.value?.durationScale ?: 1f

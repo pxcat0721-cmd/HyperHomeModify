@@ -98,17 +98,20 @@ fun ThemeWidget(ui: Interactions, item: Item, time: LocalDateTime, weather: Weat
         }
     }
     val variables = preview ?: remember(item.intent, fields) { item.readVariables(fields) }
-    val localPhotos = fields.any { it.editor?.editsPhotos == true }
-    val photos by produceState(emptyList<android.net.Uri>(), item.intent, item.profile, item.widgetId, localPhotos) {
-        value = if (localPhotos) withContext(Dispatchers.IO) { item.widgetPhotos(context) } else emptyList()
+    val isPhotoWidget = fields.any { it.editor?.editsPhotos == true }
+    val photos by produceState(emptyList<WidgetPhoto>(), item.intent, item.profile, item.widgetId, isPhotoWidget) {
+        value = if (isPhotoWidget) withContext(Dispatchers.IO) {
+            if (item.canUseNativeGalleryWidget(context)) emptyList() else item.widgetPhotos(context)
+        } else emptyList()
     }
     BoxWithConstraints(modifier) {
         val radius = workspaceRadius(item, maxWidth, maxHeight)
-        if (localPhotos && photos.isNotEmpty()) {
+        val clipShape = RoundedRectangle(radius)
+        if (isPhotoWidget && photos.isNotEmpty()) {
             val lifecycle by owner.lifecycle.currentStateAsState()
             val interval = variables["varConfigRefreshInterval"]?.toLongOrNull()?.coerceAtLeast(1000L) ?: 180000L
             val active = visible && lifecycle.isAtLeast(Lifecycle.State.STARTED) && ui.customize?.widgetId != item.widgetId
-            WidgetPhotos(ui, item, photos, interval, active, Modifier.fillMaxSize().clip(RoundedRectangle(radius)),
+            WidgetPhotos(ui, item, photos, interval, active, Modifier.fillMaxSize().clip(clipShape),
                 previewIndex = if (preview != null) item.photoIndex else null)
             return@BoxWithConstraints
         }

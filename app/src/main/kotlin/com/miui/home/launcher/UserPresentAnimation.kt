@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import com.miui.home.BuildConfig
+import com.miui.home.MotionScene
 import com.miui.home.home
 import com.miui.home.model.Preference
 import com.miui.home.model.UnlockConfig
@@ -42,6 +43,7 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     private enum class State { IDLE, PAUSE_WAIT, PREPARED, RESUME_WAIT }
 
     private val app = launcher.home
+    private var unlockScene: AutoCloseable? = null
     private val main = Handler(Looper.getMainLooper())
     private val displayManager = launcher.getSystemService(DisplayManager::class.java)!!
     private val keyguard = launcher.getSystemService(KeyguardManager::class.java)!!
@@ -59,6 +61,7 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     private var activeUnlockConfig by mutableStateOf(UnlockConfig.Default)
     private var animator: ValueAnimator? = null
     private var blurAnimator: ValueAnimator? = null
+    private var finishingTouch = false
     private val expirePause = Runnable { if (state == State.PAUSE_WAIT) state = State.IDLE }
     private val expireResume = Runnable { if (state == State.RESUME_WAIT) reset() }
 
@@ -76,7 +79,10 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> prepare()
-                Intent.ACTION_USER_PRESENT -> if (app.visible.value) show() else reset()
+                Intent.ACTION_USER_PRESENT -> {
+                    app.wallpaperMotion.resumeFromKeyguard()
+                    if (app.visible.value) show() else reset()
+                }
             }
         }
     }
@@ -99,10 +105,13 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
         val changed = geometry?.size != metrics.size || page != screenId || geometry?.grid != metrics.grid
         geometry = metrics
         page = screenId
-        if ((!normal || changed) && (state != State.IDLE || animator != null)) reset()
+        if (changed || !normal && state != State.IDLE) {
+            if (state != State.IDLE || animator != null) reset()
+        } else if (!normal && animator != null) interrupt()
     }
 
     fun onPause() {
+        if (!power.isInteractive) app.wallpaperMotion.handOffToKeyguard()
         if (state == State.RESUME_WAIT) {
             main.removeCallbacks(expireResume)
             state = State.PREPARED
@@ -121,8 +130,11 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     override fun onDisplayChanged(displayId: Int) {
         if (displayId != Display.DEFAULT_DISPLAY) return
         when (launcher.display?.state) {
-            Display.STATE_OFF -> prepare()
-            Display.STATE_ON -> if (state == State.RESUME_WAIT) show()
+            Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND -> prepare()
+            Display.STATE_ON -> {
+                app.wallpaperMotion.resumeFromKeyguard()
+                if (state == State.RESUME_WAIT) show()
+            }
         }
     }
 
@@ -130,6 +142,7 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     override fun onDisplayRemoved(displayId: Int) = Unit
 
     private fun prepare() {
+        app.wallpaperMotion.handOffToKeyguard()
         if (state != State.PAUSE_WAIT || !normal || app.overview.value || !ValueAnimator.areAnimatorsEnabled()) return
         val metrics = geometry ?: return
         val home = app.state.value ?: return
@@ -155,6 +168,7 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     }
 
     fun onResume() {
+        app.wallpaperMotion.resumeFromKeyguard()
         main.removeCallbacks(expirePause)
         when (state) {
             State.PAUSE_WAIT -> reset()
@@ -168,6 +182,7 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     }
 
     fun show() {
+        app.wallpaperMotion.resumeFromKeyguard()
         if (state != State.RESUME_WAIT || !app.resumed || app.systemUiFlags.value and KEYGUARD_OCCLUDED != 0L) return
         if (!normal || app.overview.value || launcher.isInMultiWindowMode) {
             reset()
@@ -182,11 +197,15 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
         startBlurAnimation(unlockConfig, durationScale)
         if (BuildConfig.DEBUG) Log.d(TAG, "play count=${camera?.size} pivot=${camera?.pivot} minDis=${camera?.minimum}")
         val animation = ValueAnimator.ofFloat(0f, 1f)
+        unlockScene?.close()
+        unlockScene = MotionScene.Unlock.start()
         animator = animation
-        animation.duration = ((camera?.durationMillis ?: 250L) * durationScale).toLong().coerceAtLeast(120L)
+        val duration = ((camera?.durationMillis ?: 250L) * durationScale).toLong().coerceAtLeast(120L)
+        animation.duration = duration
         animation.interpolator = LinearInterpolator()
         animation.addUpdateListener {
-            remaining = camera?.remaining(it.currentPlayTime / (1000f * durationScale.coerceAtLeast(.1f)))
+            val seconds = it.animatedFraction * duration / (1000f * durationScale.coerceAtLeast(.1f))
+            remaining = camera?.remaining(seconds)
                 ?: (.5 + .5 * cos(PI * it.animatedFraction)).toFloat()
         }
         animation.addListener(object : AnimatorListenerAdapter() {
@@ -261,15 +280,31 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     }
 
     fun interrupt() {
-        if (animator != null || state != State.IDLE) reset()
+        val active = animator
+        if (active == null) {
+            if (state != State.IDLE) reset()
+            return
+        }
+        if (finishingTouch) return
+        // Compress the remaining projection into the press, keeping the exact
+        // displayed frame at DOWN. A second pointer must not restart the tail.
+        val progress = active.animatedFraction
+        val remainingMs = active.duration * (1f - progress)
+        if (remainingMs <= 120f) return
+        finishingTouch = true
+        active.duration = (120f / (1f - progress)).toLong()
+        active.setCurrentFraction(progress)
     }
 
     private fun reset() {
+        unlockScene?.close()
+        unlockScene = null
         main.removeCallbacks(expirePause)
         main.removeCallbacks(expireResume)
         state = State.IDLE
         val previous = animator
         animator = null
+        finishingTouch = false
         previous?.cancel()
         val previousBlur = blurAnimator
         blurAnimator = null

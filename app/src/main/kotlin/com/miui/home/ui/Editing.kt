@@ -122,14 +122,29 @@ internal class EditZoom {
     var releases by mutableIntStateOf(0)
         private set
     private var following = false
+    private var startScale = 1f
+    private var startShift = 0f
+    private var startShade = 0f
+    private var startProgress = 0f
 
     fun follow(pinch: Float, metrics: Geometry) {
-        following = true
+        if (!following) {
+            following = true
+            startScale = scale
+            startShift = shift
+            startShade = shade
+            startProgress = followProgress
+        }
         preview = pinch <= metrics.editScale
-        scale = 1f - (1f - pinch) * .5f
-        shift = (metrics.pinchPivotY - metrics.size.height * .5f) * (1f - scale)
-        followProgress = ((1f - scale) / (1f - metrics.editScale)).coerceIn(0f, 1f)
-        shade = (2f * followProgress).coerceAtMost(1f)
+        val depth = (1f - pinch) * .5f
+        val progress = (depth / (1f - metrics.editScale)).coerceIn(0f, 1f)
+        // A second pinch takes over the returning pose and converges on the
+        // normal pinch curve without adding the previous gesture's travel twice.
+        val carry = 1f - progress
+        scale = 1f - depth + (startScale - 1f) * carry
+        shift = (metrics.pinchPivotY - metrics.size.height * .5f) * depth + startShift * carry
+        followProgress = progress + startProgress * carry
+        shade = (2f * progress + startShade * carry).coerceAtMost(1f)
     }
 
     fun release() {
@@ -141,6 +156,7 @@ internal class EditZoom {
 
     suspend fun settle(editing: Boolean, metrics: Geometry, durationScale: Float) {
         if (following) return
+        val release = releases
         val fromScale = scale
         val fromShift = shift
         val fromShade = shade
@@ -155,7 +171,7 @@ internal class EditZoom {
             else -> editSpring(1f, .35f, durationScale)
         }
         animate(0f, 1f, animationSpec = motion) { amount, _ ->
-            if (following) return@animate
+            if (following || releases != release) return@animate
             scale = fromScale + (targetScale - fromScale) * amount
             shift = fromShift + (targetShift - fromShift) * amount
             shade = (fromShade + (targetShade - fromShade) * amount).coerceIn(0f, 1f)

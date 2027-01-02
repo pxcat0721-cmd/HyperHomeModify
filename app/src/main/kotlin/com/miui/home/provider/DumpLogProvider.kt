@@ -14,7 +14,11 @@ class DumpLogProvider : HomeProvider() {
             appendLine("screens=${data.workspace.screens.size}")
             appendLine("items=${data.workspace.items.size}")
             appendLine("visible=${app.visible.value}")
+            appendLine("resumed=${app.resumed}")
+            appendLine("focused=${app.launcherFocused}")
             appendLine("overview=${app.overview.value}")
+            appendLine("inline=${app.overviewMotion.inline}")
+            appendLine("swipeActive=${app.transitions.gestures?.active == true}")
             appendLine("systemUiFlags=${app.systemUiFlags.value}")
         }
     }

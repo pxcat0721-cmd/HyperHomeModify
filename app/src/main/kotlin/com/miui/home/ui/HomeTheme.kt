@@ -2,6 +2,7 @@ package com.miui.home.ui
 
 import android.app.Activity
 import androidx.activity.ComponentActivity
+import android.view.Window
 import android.view.WindowManager
 import android.app.WallpaperColors
 import android.app.WallpaperManager
@@ -32,9 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import kotlin.math.roundToInt
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
+import com.miui.home.BuildConfig
 import com.miui.home.home
 import com.miui.home.model.Preference
 import com.miui.home.widget.WidgetMaterial
@@ -57,6 +56,7 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.EdgeStroke
 import top.yukonga.miuix.kmp.material.GlassColorBlendMode
 import top.yukonga.miuix.kmp.material.GlassColorLayer
 import top.yukonga.miuix.kmp.material.GlassEdge
@@ -110,15 +110,18 @@ fun HomeTheme(wallpaper: Boolean = true, content: @Composable () -> Unit) {
             onDispose { manager.removeOnColorsChangedListener(listener) }
         }
     }
-    val contrast = if (wallpaper) context.home.wallpaperPalette.colors.collectAsStateWithLifecycle().value else null
-    val darkText = when (forcedTheme) {
-        "dark" -> false
-        "light" -> true
+    val trial = if (wallpaper) context.home.trial else null
+    val contrast = if (wallpaper && trial == null) context.home.wallpaperPalette.colors.collectAsStateWithLifecycle().value else null
+    val darkText = when {
+        trial != null -> false
+        forcedTheme == "dark" -> false
+        forcedTheme == "light" -> true
         else -> contrast?.darkText ?: systemDarkText
     }
-    val status = when (forcedTheme) {
-        "dark" -> false
-        "light" -> true
+    val status = when {
+        trial != null -> false
+        forcedTheme == "dark" -> false
+        forcedTheme == "light" -> true
         else -> contrast?.statusBar(LocalConfiguration.current, darkText) ?: darkText
     }
     val drawerInk = remember { mutableStateOf<Boolean?>(null) }
@@ -132,39 +135,32 @@ fun HomeTheme(wallpaper: Boolean = true, content: @Composable () -> Unit) {
         ) {
             if (wallpaper) {
                 val material by context.home.widgetMaterials.material.collectAsStateWithLifecycle()
-                val wallpaperImage = wallpaperSample(fullSize = true)
-                val image = wallpaperImage?.bitmap
+                val wallpaperMotion = context.home.wallpaperMotion
+                val systemBackdrop = BuildConfig.FLAVOR == "system" && trial == null
+                val image = wallpaperSample(fullSize = true)
                 val sampled = if (image == null) null else rememberLayerBackdrop { drawWallpaper(image) }
-                val panel = rememberLayerBackdrop { if (image != null) drawWallpaper(image) }
-                CompositionLocalProvider(LocalPanelBackdrop provides panel, LocalGlassBackdrop provides sampled,
-                    LocalWorkspaceMaterial provides material) {
+                // Sheets, dialogs and dropdowns can only replay the wallpaper when the
+                // workspace contains native glass. Keep its layer outside the capture.
+                val panelCapture = if (canRecordWorkspace) {
+                    rememberLayerBackdrop { if (image != null) drawWallpaper(image) }
+                } else null
+                val icons = remember { WorkspaceIconPaints() }
+                CompositionLocalProvider(LocalPanelBackdrop provides (panelCapture ?: sampled), LocalGlassBackdrop provides sampled,
+                    LocalWorkspaceMaterial provides material, LocalWorkspaceIconPaints provides icons) {
                     Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets(0, 0, 0, 0)) {
                         if (sampled != null && image != null) {
                             Spacer(Modifier.fillMaxSize().layerBackdrop(sampled))
                         }
-                        if (image != null && contrast?.blurred != true) {
-                            // A static MIUI image can be newer than the system wallpaper surface.
-                            // Keep the same image through the compositor handoff.
-                            val motion = context.home.transitions.motion
-                            val wallpaperMotion = context.home.wallpaperMotion
-                            val overview = context.home.overviewMotion
-                            val cover by remember(motion, wallpaperMotion, overview, wallpaperImage.staticHome) {
-                                derivedStateOf {
-                                    (wallpaperImage.staticHome && !wallpaperMotion.scrolling) ||
-                                        motion.animating || overview.inline || overview.homePull > 0f || wallpaperMotion.needsCover
-                                }
-                            }
-                            val coverage by animateFloatAsState(if (cover) 1f else 0f,
-                                if (cover) snap() else tween(100, 70))
+                        // The production window exposes the system wallpaper. Only
+                        // standalone and fixed benchmark scenes own a static background.
+                        if (!systemBackdrop && image != null && contrast?.blurred != true) {
                             Spacer(Modifier.fillMaxSize().graphicsLayer {
-                                // Blur can consume the first frame before the animation
-                                // coroutine starts. Its wallpaper must already be opaque.
-                                alpha = if (cover) 1f else coverage
-                                scaleX = if (alpha > 0f) wallpaperMotion.scale else 1f
+                                scaleX = wallpaperMotion.scale
                                 scaleY = scaleX
                             }.drawBehind { drawWallpaper(image) })
                         }
-                        Box(Modifier.fillMaxSize().layerBackdrop(panel)) { content() }
+                        val surface = Modifier.fillMaxSize()
+                        Box(if (panelCapture == null) surface else surface.layerBackdrop(panelCapture)) { content() }
                     }
                 }
             } else content()
@@ -183,6 +179,29 @@ internal fun ComponentActivity.enableWallpaperEdges() {
     window.navigationBarColor = android.graphics.Color.TRANSPARENT
     window.isStatusBarContrastEnforced = false
     window.isNavigationBarContrastEnforced = false
+}
+
+internal fun Window.setImeAdjustment(adjust: Int) {
+    val mode = (attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or adjust
+    // Window.setSoftInputMode(0) clears the override but leaves the old flags in LayoutParams.
+    if (mode == WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED) {
+        attributes.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+    }
+    setSoftInputMode(mode)
+}
+
+@Composable
+internal fun SearchWindowAdjustment(window: Window, adjustment: Int) {
+    val focused = LocalWindowInfo.current.isWindowFocused
+    DisposableEffect(window) {
+        val previous = window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        onDispose { window.setImeAdjustment(previous) }
+    }
+    // ActivityThread can restore the DecorView's adjustment on forward navigation,
+    // even when Window.attributes still reports the mode requested at creation.
+    LaunchedEffect(window, focused, adjustment) {
+        if (focused) window.setImeAdjustment(adjustment)
+    }
 }
 
 @Composable
@@ -333,6 +352,7 @@ fun Glass(
     opacity: Float = .32f,
     light: Boolean = LocalHomeInk.current == Color.Black,
     blur: Dp = 0.dp,
+    stroke: EdgeStroke = if (light) GlassEdgeStrokes.MiddleLight else GlassEdgeStrokes.MiddleDark,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val backdrop = wallpaperBackdrop()
@@ -346,7 +366,6 @@ fun Glass(
             first = GlassColorLayer(color.copy(alpha = opacity * if (light) .7f else 1.1f), GlassColorBlendMode.SrcOver),
         )
     }
-    val stroke = if (light) GlassEdgeStrokes.MiddleLight else GlassEdgeStrokes.MiddleDark
     val style = if (radius >= 36.dp) GlassStyles.CommonLargeRegular else GlassStyles.CommonSmallRegular
     Box(modifier.clip(shape).glassPanel(
         backdrop = backdrop,

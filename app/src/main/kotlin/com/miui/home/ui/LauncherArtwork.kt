@@ -38,15 +38,32 @@ internal object FactoryArt {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
-    private fun <T> read(context: Context, file: String, decode: (InputStream) -> T): T? = runCatching {
+    private fun <T> fromFactory(context: Context, read: (ZipFile) -> T?): T? = runCatching {
         val flags = PackageManager.PackageInfoFlags.of(MATCH_FACTORY_ONLY)
         val path = context.packageManager.getPackageInfo("com.miui.home", flags).applicationInfo?.sourceDir
             ?: return null
-        ZipFile(path).use { archive ->
-            val entry = archive.getEntry(ROOT + file) ?: return null
-            archive.getInputStream(entry).use(decode)
-        }
+        ZipFile(path).use(read)
     }.getOrNull()
+
+    private fun <T> read(context: Context, file: String, decode: (InputStream) -> T): T? = fromFactory(context) { archive ->
+        archive.getEntry(ROOT + file)?.let { archive.getInputStream(it).use(decode) }
+    }
+
+    fun backGesture(context: Context): Pair<Bitmap, Bitmap>? = fromFactory(context) { archive ->
+        // GestureStubViewWindow uses the source pixels of the density variant.
+        val dpi = context.resources.displayMetrics.densityDpi
+        val variants = listOf(320 to "xhdpi", 440 to "440dpi", 480 to "xxhdpi")
+        val folders = variants.sortedBy { kotlin.math.abs(it.first - dpi) }
+            .map { "res/drawable-${it.second}-v4" } + "res/drawable"
+        fun decode(path: String): Bitmap? = archive.getEntry(path)?.let {
+            archive.getInputStream(it).use { input -> BitmapFactory.decodeStream(input) }
+        }
+        folders.firstNotNullOfOrNull { folder ->
+            val background = decode("$folder/gesture_back_background.webp") ?: return@firstNotNullOfOrNull null
+            val arrow = decode("$folder/gesture_back_arrow.webp") ?: return@firstNotNullOfOrNull null
+            background to arrow
+        }
+    }
 
     fun animation(context: Context, name: String) = read(context, "lottie/$name.json") {
         it.bufferedReader().readText()

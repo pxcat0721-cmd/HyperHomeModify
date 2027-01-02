@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">System launcher</string>
     <string name="project_name" translatable="false">OpenMiuiHome</string>
+    <!-- Match the fixed clock in the factory preview artwork. -->
+    <string name="style_preview_time" translatable="false">2:32</string>
     <string name="about">About</string>
     <string name="about_version">Version %1$s (%2$d)</string>
     <string name="about_source">Source code</string>
@@ -183,6 +185,8 @@
     <string name="stack">Stack</string>
     <string name="vertical">Vertically</string>
     <string name="horizontal">Horizontally</string>
+    <string name="legacy_waterfall">Use classic waterfall layout</string>
+    <string name="legacy_waterfall_summary">Stagger the columns in vertical Recents like MIUI 10</string>
     <string name="show_memory">Show memory status</string>
     <string name="blur_preview">Blur app previews</string>
     <string name="recent_blur_preview">Blur preview for Recents</string>
@@ -321,6 +325,8 @@
     <string name="edit_widget">Edit widget</string>
     <string name="widget_add_photo">Add photos</string>
     <string name="widget_photo_position">Photo %1$d of %2$d</string>
+    <string name="widget_photo_crop_hint">Drag or pinch to adjust framing</string>
+    <string name="widget_photo_reset_crop">Reset framing</string>
     <string name="extract_widget">Move out of stack</string>
     <string name="unstack">Unstack</string>
     <string name="next_widget">Next widget</string>

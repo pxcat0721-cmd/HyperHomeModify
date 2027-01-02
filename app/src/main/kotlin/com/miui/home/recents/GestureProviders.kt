@@ -63,6 +63,17 @@ class WindowVisibilityProvider : HomeProvider() {
     }
 
     override fun insert(uri: Uri, values: ContentValues?) = insert(uri, values, null)
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method != METHOD_XIAOAI_BALL_READY) return null
+        if (!trustedCaller()) return null
+        val session = extras?.getString("session")?.takeIf { it.isNotEmpty() } ?: return null
+        return app.intentBallReady?.invoke(session)
+    }
+
+    private companion object {
+        const val METHOD_XIAOAI_BALL_READY = "xiaoai_ball_ready"
+    }
 }
 
 class AppHandleGestureProvider : HomeProvider() {

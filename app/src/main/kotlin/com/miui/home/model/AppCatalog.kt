@@ -25,8 +25,8 @@ import androidx.palette.graphics.Palette
 import com.miui.home.BuildConfig
 import com.miui.home.home
 import java.text.Collator
-import java.util.Locale
 import java.time.LocalDateTime
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -79,6 +79,8 @@ fun Item.packageName(): String? = parsedIntent()?.let {
     it.component?.packageName ?: it.`package` ?: it.getStringExtra("appPackage")?.takeUnless { value -> value == "null" }
 } ?: provider?.substringBefore('/')
 
+internal val RETAINED_PACKAGES = setOf("com.android.stk", "com.orange.update")
+
 data class Catalog(
     val entries: List<AppEntry>,
     val suppressed: Set<String> = emptySet(),
@@ -90,7 +92,8 @@ data class Catalog(
     private val packages = entries.groupBy { it.packageName to it.key.profile }
 
     // A package update can replace its launcher alias. Repair only a unique
-    // successor in the same profile, and never duplicate a live shortcut.
+    // successor in the same profile, and drop stale duplicate aliases when
+    // the successor is already present in the layout.
     internal fun rebindApplications(state: HomeState): HomeState {
         val hidden = state.hidden.toMutableSet()
         val updated = state.updateLayouts { _, space ->
@@ -98,13 +101,17 @@ data class Catalog(
                 return@updateLayouts space
             }
             val occupied = space.items.mapNotNullTo(hashSetOf()) { it.appKey() }
+            val duplicates = mutableSetOf<Long>()
             var changed = false
             val items = space.items.map { item ->
                 if (item.type != ItemType.APP || item.isAppPair) return@map item
                 val key = item.appKey() ?: return@map item
                 if (key in keyed) return@map item
                 val replacement = find(key) ?: return@map item
-                if (!occupied.add(replacement.key)) return@map item
+                if (!occupied.add(replacement.key)) {
+                    duplicates += item.id
+                    return@map item
+                }
                 val launch = item.parsedIntent() ?: return@map item
                 launch.component = replacement.key.component
                 if (key.key in state.hidden) {
@@ -114,10 +121,27 @@ data class Catalog(
                 changed = true
                 item.copy(intent = launch.toUri(0), title = replacement.title)
             }
-            if (changed) space.copy(items = items) else space
+            val rebound = if (changed) space.copy(items = items) else space
+            if (duplicates.isEmpty()) rebound else rebound.remove(duplicates, compact = false)
         }
         if (hidden == state.hidden) return updated
         return updated.copy(preferences = updated.preferences + (Preference.HIDDEN to hidden.joinToString("\n")))
+    }
+
+    // Matches stock LoaderTask.loadShortcut: prune uninstalled or removed app rows
+    // while keeping hidden, retained, locked-profile, and disabled packages intact.
+    internal fun pruneUnavailableApplications(state: HomeState, retained: (AppKey) -> Boolean): HomeState {
+        if (entries.isEmpty()) return state
+        val hidden = hidden(state)
+        return state.updateLayouts { _, space ->
+            val dead = space.items.filter { item ->
+                if (item.type != ItemType.APP || item.isAppPair) return@filter false
+                val key = item.appKey() ?: return@filter true
+                if (key in keyed || key.key in hidden || key.packageName in RETAINED_PACKAGES) return@filter false
+                !retained(key)
+            }.mapTo(mutableSetOf()) { it.id }
+            if (dead.isEmpty()) space else space.remove(dead, compact = false)
+        }
     }
 
     internal fun isVisible(item: Item, hidden: Set<String>): Boolean {
@@ -125,9 +149,28 @@ data class Catalog(
         return key.key !in hidden && (item.type != ItemType.APP || key in keyed)
     }
 
+    internal fun isItemVisible(state: HomeState, item: Item, hidden: Set<String> = hidden(state)): Boolean {
+        if (item.isWidgetPlaceholder) return false
+        if (!isVisible(item, hidden)) return false
+        if (item.isFolder) {
+            return state.workspace.children(item.id).any { isVisible(it, hidden) }
+        }
+        return true
+    }
+
+    internal fun invisibleIds(state: HomeState): Set<Long> {
+        val hidden = hidden(state)
+        val space = state.workspace
+        val result = hashSetOf<Long>()
+        for (item in space.items) {
+            if (!isItemVisible(state, item, hidden)) result += item.id
+        }
+        return result
+    }
+
     internal fun visibleChildren(state: HomeState, container: Long): List<Item> {
         val hidden = hidden(state)
-        return state.workspace.children(container).filter { isVisible(it, hidden) }
+        return state.workspace.children(container).filter { isItemVisible(state, it, hidden) }
     }
 
     fun find(key: AppKey?): AppEntry? = key?.let {
@@ -189,11 +232,14 @@ class AppCatalog(private val context: Context) {
         component in excluded || component.className == "android.app.AppDetailsActivity"
     private val launcher = context.getSystemService<LauncherApps>()!!
     private val users = context.getSystemService<UserManager>()!!
-    private val icons = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    // Old decodes can finish after a replacement. The activity instance keeps
+    // their pixels separate even when the new APK exports the same component.
+    private data class IconKey(val app: AppKey, val source: LauncherActivityInfo, val variant: String, val background: Int)
+    private val icons = object : LruCache<IconKey, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: IconKey, value: Bitmap) = value.allocationByteCount
     }
     private val iconDispatcher = Dispatchers.IO.limitedParallelism(2)
-    private val colors = LruCache<AppKey, Int>(1024)
+    private val colors = LruCache<IconKey, Int>(1024)
     internal var iconBackground by mutableIntStateOf(0)
         private set
 
@@ -203,7 +249,9 @@ class AppCatalog(private val context: Context) {
         iconBackground = color
     }
 
-    fun scan(): Catalog {
+    fun scan(): Catalog = scan(null, emptySet())
+
+    internal fun scan(previous: Catalog?, changedPackages: Set<String>): Catalog {
         val locale = Locale.getDefault()
         val collator = Collator.getInstance(locale)
         val alphabet = AlphabeticIndex<String>(locale).addLabels(Locale.ENGLISH).buildImmutableIndex()
@@ -222,20 +270,29 @@ class AppCatalog(private val context: Context) {
                 if (games != null) storedGames[profile] = games
                 games.orEmpty() + securityPackages("getAllPrivacyApps", userId).orEmpty()
             }.orEmpty()
-            activities.filterNot { info ->
+            val visible = activities.filterNot { info ->
                 val pkg = info.componentName.packageName
                 if (pkg in hidden) suppressed.add(AppKey(info.componentName, profile).key)
                 pkg == context.packageName || pkg == "com.miui.home" || pkg in hidden || excludes(info.componentName)
             }
-                .mapIndexed { index, info ->
-                    val label = info.label.toString()
-                    val initials = buildString {
-                        for (ch in label) {
-                            if (ch.isLetterOrDigit()) append(if (ch.code < 128) ch.uppercaseChar() else firstLetter(ch.toString()))
-                        }
-                    }
-                    AppEntry(AppKey(info.componentName, profile), label, info, firstLetter(label), initials, index)
+            // Re-query membership and privacy rules for every profile. Only
+            // unchanged components can reuse their labels and icon sources.
+            val retained = previous?.entries?.filter {
+                it.user == user && it.key.profile == profile && it.packageName !in changedPackages
+            }?.associateBy { it.key.component }.orEmpty()
+            visible.mapIndexed { index, info ->
+                val old = retained[info.componentName]
+                if (old != null) {
+                    return@mapIndexed if (old.launcherOrder == index) old else old.copy(launcherOrder = index)
                 }
+                val label = info.label.toString()
+                val initials = buildString {
+                    for (ch in label) {
+                        if (ch.isLetterOrDigit()) append(if (ch.code < 128) ch.uppercaseChar() else firstLetter(ch.toString()))
+                    }
+                }
+                AppEntry(AppKey(info.componentName, profile), label, info, firstLetter(label), initials, index)
+            }
         }.distinctBy { it.key }.sortedWith(compareBy<AppEntry> { it.initial }.thenComparator { a, b -> collator.compare(a.title, b.title) })
         return Catalog(entries, suppressed, storedGames)
     }
@@ -265,23 +322,24 @@ class AppCatalog(private val context: Context) {
     }
 
     suspend fun colorIndex(entry: AppEntry, now: LocalDateTime): Int {
-        colors[entry.key]?.let { return it }
+        val key = cacheKey(entry, now, marketIcons.lookup(entry.packageName), iconBackground)
+        colors[key]?.let { return it }
         val image = icon(entry, now) ?: return 0
         return withContext(iconDispatcher) {
             val source = if (image.config == Bitmap.Config.HARDWARE) image.copy(Bitmap.Config.ARGB_8888, false) else image
             val index = source?.let(::paletteIndex) ?: 0
-            colors.put(entry.key, index)
+            colors.put(key, index)
             index
         }
     }
 
-    private fun cacheKey(entry: AppEntry, time: LocalDateTime?, rule: MarketIconEntry?, background: Int): String {
+    private fun cacheKey(entry: AppEntry, time: LocalDateTime?, rule: MarketIconEntry?, background: Int): IconKey {
         val variant = rule?.id ?: ThemeIcons.timeKey(entry.packageName, time).toString()
-        return "${entry.key.key}:$variant:$background"
+        return IconKey(entry.key, entry.info, variant, background)
     }
 
     fun cachedIcon(entry: AppEntry, time: LocalDateTime?): Bitmap? =
-        icons[cacheKey(entry, time, marketIcons.lookup(entry.packageName), iconBackground)]
+        context.home.trial?.icon(entry) ?: icons[cacheKey(entry, time, marketIcons.lookup(entry.packageName), iconBackground)]
 
     // PackageManager may stamp a badge directly into a mutable BitmapDrawable.
     // Never pass it the primary profile's cached pixels.
@@ -299,6 +357,7 @@ class AppCatalog(private val context: Context) {
     }
 
     suspend fun icon(entry: AppEntry, time: LocalDateTime?): Bitmap? = withContext(iconDispatcher) {
+        context.home.trial?.icon(entry)?.let { return@withContext it }
         val rule = marketIcons.lookup(entry.packageName)
         val background = iconBackground
         val key = cacheKey(entry, time, rule, background)
@@ -349,6 +408,10 @@ class AppCatalog(private val context: Context) {
     }
 
     fun start(item: Item, entry: AppEntry?, bounds: Rect?, options: ActivityOptions?) {
+        context.home.trial?.let { trial ->
+            if (entry != null) trial.launch(context, entry, bounds, options)
+            return
+        }
         val target = item.parsedIntent() ?: error("Missing launch intent")
         val user = entry?.user ?: users.getUserForSerialNumber(item.profile) ?: error("Unknown profile")
         val shortcutId = target.getStringExtra("shortcut_id") ?: target.getStringExtra("shortcutId")
@@ -385,6 +448,54 @@ class AppCatalog(private val context: Context) {
     } catch (_: SecurityException) {
         // A locked or unavailable profile is not an uninstall.
         true
+    }
+
+    internal fun isRetainedActivity(key: AppKey): Boolean {
+        if (key.packageName in RETAINED_PACKAGES) return true
+        if (key.packageName == context.packageName || key.packageName == "com.miui.home" || excludes(key.component)) {
+            return false
+        }
+        val restored = java.io.File(context.createDeviceProtectedStorageContext().cacheDir, "restore_icons/${key.packageName}.png")
+        if (restored.isFile) return true
+        val user = users.getUserForSerialNumber(key.profile) ?: return false
+        if (!users.isUserUnlocked(user)) return true
+        val appInfo = try {
+            launcher.getApplicationInfo(key.packageName, 0, user)
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            if (user == Process.myUserHandle()) {
+                val external = runCatching {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getApplicationInfo(
+                        key.packageName,
+                        android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES,
+                    )
+                }.getOrNull()
+                if (external != null && (external.flags and android.content.pm.ApplicationInfo.FLAG_EXTERNAL_STORAGE) != 0) {
+                    return true
+                }
+            }
+            return false
+        } catch (_: SecurityException) {
+            return true
+        }
+        if (!appInfo.enabled || (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED) != 0) {
+            return true
+        }
+        if (user == Process.myUserHandle()) {
+            return try {
+                @Suppress("DEPRECATION")
+                context.packageManager.getActivityInfo(
+                    key.component,
+                    android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS,
+                )
+                true
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                false
+            } catch (_: Exception) {
+                true
+            }
+        }
+        return true
     }
 }
 

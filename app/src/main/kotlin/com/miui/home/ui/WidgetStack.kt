@@ -276,6 +276,12 @@ private class StackSwipe(
         private set
     private var collapse: Job? = null
     private var animation: Job? = null
+    private var liftingTo: Long? = null
+
+    fun dispose() {
+        animation?.cancel()
+        collapse?.cancel()
+    }
 
     private fun scheduleCollapse() {
         collapse?.cancel()
@@ -285,9 +291,20 @@ private class StackSwipe(
         }
     }
 
+    private fun finishLift() {
+        val next = liftingTo ?: return
+        liftingTo = null
+        departing = first
+        first = next
+        select(next)
+    }
+
     fun start() {
         animation?.cancel()
         collapse?.cancel()
+        // A second drag may arrive before the accepted swipe reaches its apex.
+        // Advance once before rebasing the incoming card under the new finger.
+        finishLift()
         // Retarget the card that is visible now, including a running return spring.
         if (departing != null) {
             offset = Offset(-offset.x * .72f, offset.y * if (offset.y < 0f) .12f else -.8f)
@@ -304,10 +321,10 @@ private class StackSwipe(
 
     fun release(step: Int, velocity: Offset, height: Float) {
         animation?.cancel()
+        liftingTo = if (step != 0) ids[(ids.indexOf(first) + step).mod(ids.size)] else null
         animation = scope.launch {
             if (step != 0) {
                 direction = step
-                val next = ids[(ids.indexOf(first) + step).mod(ids.size)]
                 val lift = -step * height * .90f
                 if (abs(offset.y) < abs(lift)) {
                     val duration = (abs(offset.y - lift) * 155f / height).toInt().coerceIn(25, 125)
@@ -315,9 +332,7 @@ private class StackSwipe(
                         offset = offset.copy(y = value)
                     }
                 }
-                departing = first
-                first = next
-                select(next)
+                finishLift()
             }
             val initial = offset
             val carry = if (step == 0) velocity else Offset(velocity.x, 0f)
@@ -363,6 +378,7 @@ internal fun WidgetStack(
     val swipe = remember(stack.id, ids) {
         StackSwipe(ids, front.id, scope) { id -> ui.home.edit { it.selectStackWidget(stack.id, id) } }
     }
+    DisposableEffect(swipe) { onDispose { swipe.dispose() } }
     val cardWidth = width.value * ui.geometry.density
     val cardHeight = height.value * ui.geometry.density
     val unit = ui.geometry.unit
@@ -400,6 +416,7 @@ internal fun WidgetStack(
             val tracking = VelocityTracker()
             val dragSlop = 20f * unit
             var start: Offset? = null
+            var carry = Offset.Zero
             var released = false
             var lastPosition = down.position
             fun sample(time: Long, position: Offset) {
@@ -409,7 +426,8 @@ internal fun WidgetStack(
                 val delta = position - down.position
                 if (start == null && abs(delta.y) >= dragSlop) {
                     swipe.start()
-                    start = position - swipe.offset
+                    start = position
+                    carry = swipe.offset
                 }
             }
             try {
@@ -425,7 +443,10 @@ internal fun WidgetStack(
                     sample(touch.uptimeMillis, touch.position)
                     val origin = start ?: continue
                     touch.consume()
-                    val displacement = touch.position - origin
+                    // Preserve the presentation offset but measure the fling
+                    // from this pointer's travel, independent of spring phase.
+                    val travel = touch.position - origin
+                    val displacement = travel + carry
                     swipe.move(displacement)
                     val distance = hypot(
                         stackFriction(displacement.x, screenWidth), stackFriction(displacement.y, screenHeight),
@@ -445,7 +466,7 @@ internal fun WidgetStack(
                     if (!touch.pressed) {
                         tracking.addPosition(touch.uptimeMillis, touch.position)
                         val speed = tracking.calculateVelocity()
-                        val step = stackStep(displacement.y / unit, speed.y / unit, cardHeight / unit)
+                        val step = stackStep(travel.y / unit, speed.y / unit, cardHeight / unit)
                         swipe.release(step, Offset(speed.x, speed.y), cardHeight)
                         released = true
                         break

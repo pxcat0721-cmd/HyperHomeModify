@@ -16,8 +16,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -40,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
@@ -132,9 +131,10 @@ fun IconLabel(
     modifier: Modifier = Modifier,
     color: Color = LocalHomeInk.current,
     newInstall: Boolean = false,
+    shadow: Boolean = true,
 ) {
     val font = with(LocalDensity.current) { size.toSp() }
-    val style = TextStyle(shadow = if (color == Color.White) Shadow(Color(0x66000000),
+    val style = TextStyle(shadow = if (shadow && color == Color.White) Shadow(Color(0x66000000),
         androidx.compose.ui.geometry.Offset(0f, 1f), 4f) else null)
     if (newInstall) {
         Row(modifier.wrapContentWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +160,8 @@ fun AppIcon(
     badge: Int = 0,
     progress: Int? = null,
     dynamic: Boolean = true,
-    badgeAlpha: Float = 1f,
+    badgeAlpha: (() -> Float)? = null,
+    highlight: Boolean = item != null,
 ) {
     val context = LocalContext.current
     val assets = context.home.apps
@@ -271,7 +272,16 @@ fun AppIcon(
             artwork != null && !artwork.masked -> Image(
                 artwork.image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
             )
-            image != null -> IconImage(image, corner, Modifier.fillMaxSize(), item != null && LocalWorkspaceMaterial.current.glass)
+            image != null -> {
+                val bloom = highlight && LocalWorkspaceMaterial.current.glass
+                // Retain the full-size lit face, leaving badges and press effects live.
+                // Miniatures already share a folder layer and should not allocate one each.
+                val retain = bloom && item != null && (item.onDesktop || item.inDock)
+                val artworkFace = if (retain) Modifier.fillMaxSize().graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                } else Modifier.fillMaxSize()
+                IconImage(image, corner, artworkFace, bloom)
+            }
             else -> Box(
                 Modifier.fillMaxSize().background(Color.White.copy(alpha = .42f), shape),
                 contentAlignment = Alignment.Center
@@ -304,7 +314,7 @@ fun AppIcon(
                 label = "Badge restore",
             )
             Badge(badge, size, Modifier.graphicsLayer {
-                alpha = badgeAlpha
+                alpha = badgeAlpha?.invoke() ?: 1f
                 scaleX = scale
                 scaleY = scale
             })
@@ -571,48 +581,55 @@ fun FolderIcon(
     val folderBadges = remember(slots, preview, children, badges, catalog, perAppBadges) {
         folderBadges(slots, preview, children, badges, catalog, perApp = perAppBadges)
     }
+    val touch = interaction?.launcherState?.iconTouch ?: com.miui.home.model.IconTouchConfig.Default
+    val pressed = slots.small && !touch.disableFolderMask && interaction != null && interaction.isPressed(folder)
     Box(modifier.size(width, height)) {
         val editing = interaction?.editing == true
-        val touch = interaction?.launcherState?.iconTouch ?: com.miui.home.model.IconTouchConfig.Default
-        val folderInteraction = remember { MutableInteractionSource() }
-        val folderPressed by folderInteraction.collectIsPressedAsState()
-        val folderScale by animateFloatAsState(
-            if (folderPressed && !editing && !touch.disableFolderScale) .94f else 1f,
-            spring(.86f, 760f),
-            label = "Folder press",
-        )
-        val folderMask = remember { ColorFilter.tint(Color(0x2E000000), BlendMode.SrcAtop) }
-        val showFolderMask = folderPressed && !editing && !touch.disableFolderMask
         val corner = workspaceRadius(folder, width, height)
         val radius = if (editing) animateDpAsState(corner, spring(.85f, 510f), label = "Folder radius").value
             else corner
-        WorkspaceGlass(
-            Modifier.fillMaxSize()
-                .graphicsLayer {
-                    scaleX = folderScale
-                    scaleY = folderScale
-                    colorFilter = if (showFolderMask) folderMask else null
+        val folderContent: @Composable BoxScope.() -> Unit = {
+            // Keep the glass live while repeated translations reuse the miniature artwork.
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                if (slots.small) compositingStrategy = CompositingStrategy.Offscreen
+            }) {
+                repeat(slots.visible) { index ->
+                    val goal = slots.icon(index)
+                    val rect = if (editing) animateRectAsState(goal, spring(.85f, 510f), label = "Folder preview").value
+                        else goal
+                    val item = preview[index]
+                    val entry = remember(item, catalog) { catalog.resolve(item) }
+                    val direct = slots.direct(index) && interaction != null && !interaction.editing && interaction.folderId == null
+                    val tint = if (direct && !touch.disableIconMask) {
+                        val selected by remember(interaction, item.id) { derivedStateOf { interaction.pressedPreviewId == item.id } }
+                        animateFloatAsState(if (selected) previewPressAlpha else 0f, previewPressSpring, label = "Preview press")
+                    } else null
+                    val position = Modifier.offset((rect.left / density).dp, (rect.top / density).dp).graphicsLayer {
+                        alpha = if (interaction?.home?.transitions?.motion?.coversIcon(entry?.packageName, item.id) == true) 0f else 1f
+                        val shade = tint?.value ?: 0f
+                        colorFilter = when {
+                            pressed -> shortcutPressMask
+                            shade > 0f -> ColorFilter.tint(Color(0, 0, 0, (shade * 255).toInt()), BlendMode.SrcAtop)
+                            else -> null
+                        }
+                    }
+                    val action = if (direct) {
+                        val title = itemTitle(item, entry)
+                        val target = position.itemBounds(interaction, item)
+                        target.clickable(interactionSource = null, indication = null) { interaction.open(item) }
+                            .semantics { contentDescription = title }
+                    } else position
+                    AppIcon(entry, (rect.width / density).dp, action, item)
                 }
-                .clickable(interactionSource = folderInteraction, indication = null, onClick = onOpen),
-            radius,
-            compactFolder = slots.small,
-        ) {
-            repeat(slots.visible) { index ->
-                val goal = slots.icon(index)
-                val rect = if (editing) animateRectAsState(goal, spring(.85f, 510f), label = "Folder preview").value
-                    else goal
-                val item = preview[index]
-                val entry = remember(item, catalog) { catalog.resolve(item) }
-                val position = Modifier.offset((rect.left / density).dp, (rect.top / density).dp).graphicsLayer {
-                    alpha = if (interaction?.home?.transitions?.motion?.coversIcon(entry?.packageName, item.id) == true) 0f else 1f
-                }
-                val action = if (slots.direct(index) && interaction != null && !interaction.editing && interaction.folderId == null) {
-                    val title = itemTitle(item, entry)
-                    position.itemBounds(interaction, item).shortcutPress(interaction, item)
-                        .semantics { contentDescription = title }
-                } else position
-                AppIcon(entry, (rect.width / density).dp, action, item)
             }
+        }
+        // The default 1x1 plate receives a separate overlay only without background blur.
+        val shadePlate = pressed && !LocalWorkspaceMaterial.current.enabled
+        val shape = RoundedRectangle(radius)
+        WorkspaceGlass(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = onOpen),
+            radius, shape, compactFolder = slots.small) {
+            folderContent()
+            if (shadePlate) Spacer(Modifier.matchParentSize().background(shortcutPressTint, shape))
         }
         if (folderBadges.whole > 0) {
             Badge(folderBadges.whole, minOf(60.dp, width, height))
@@ -629,25 +646,13 @@ fun FolderIcon(
                     val covered by remember(motion, entry, item.id) {
                         derivedStateOf { motion?.coversIcon(entry?.packageName, item.id) == true }
                     }
-                    val pressed by remember(interaction, item.id) {
-                        derivedStateOf { interaction?.pressedId == item.id }
-                    }
-                    val pressScale by animateFloatAsState(
-                        if (pressed && !touch.disableIconScale) .90f else 1f,
-                        spring(.86f, 760f),
-                        label = "Folder icon badge press",
-                    )
                     val badgeScale by animateFloatAsState(
                         if (covered) 0f else 1f,
                         if (covered) snap() else tween(350, easing = messageEasing),
                         label = "Folder icon badge restore",
                     )
                     Box(Modifier.offset((rect.left / density).dp, (rect.top / density).dp)
-                        .size((rect.width / density).dp, (rect.height / density).dp)
-                        .graphicsLayer {
-                            scaleX = pressScale
-                            scaleY = pressScale
-                        }) {
+                        .size((rect.width / density).dp, (rect.height / density).dp)) {
                         Badge(
                             count = count,
                             size = (rect.width / density).dp,

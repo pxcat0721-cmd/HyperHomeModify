@@ -181,6 +181,8 @@
     <string name="stack">堆疊排布</string>
     <string name="vertical">縱向排布</string>
     <string name="horizontal">橫向排布</string>
+    <string name="legacy_waterfall">使用舊版瀑布流樣式</string>
+    <string name="legacy_waterfall_summary">開啟後使用 MIUI 10 的交錯式縱向瀑布流</string>
     <string name="show_memory">顯示記憶體資訊</string>
     <string name="blur_preview">模糊預覽圖</string>
     <string name="recent_blur_preview">最近任務模糊預覽圖</string>
@@ -319,6 +321,8 @@
     <string name="edit_widget">編輯小工具</string>
     <string name="widget_add_photo">新增相片</string>
     <string name="widget_photo_position">第 %1$d 張相片，共 %2$d 張</string>
+    <string name="widget_photo_crop_hint">拖曳或縮放以調整顯示範圍</string>
+    <string name="widget_photo_reset_crop">重設範圍</string>
     <string name="extract_widget">移出堆疊</string>
     <string name="unstack">拆分堆疊</string>
     <string name="next_widget">下一個小工具</string>

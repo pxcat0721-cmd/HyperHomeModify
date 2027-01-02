@@ -26,6 +26,11 @@ import com.miui.home.model.predictionKey
 import kotlin.math.roundToInt
 
 private const val MONOCHROME = "key_monochrome"
+private const val OPEN_PA_KEY = "open_personal_assistant"
+internal const val SWITCH_PA_KEY = "switch_personal_assistant"
+internal const val PA_MIUI = "personal_assistant_miui"
+internal const val PA_GOOGLE = "personal_assistant_google"
+internal const val PA_NONE = "personal_assistant_none"
 private const val MONOCHROME_COLOR = "key_monochrome_color"
 
 internal fun Context.setIconBackground(color: Int): Boolean = runCatching {
@@ -86,7 +91,7 @@ class SystemPreferences(private val app: HomeApplication) {
         "lock_screen_mode" to Preference.DOUBLE_TAP,
         "miui_recents_show_mem_info" to Preference.MEMORY,
         "miui_home_enable_auto_fill_empty_cells" to Preference.FILL,
-        "open_personal_assistant" to Preference.ASSISTANT,
+        OPEN_PA_KEY to Preference.ASSISTANT,
         "com.miui.home.preferences.launcher_slideup_gesture" to Preference.UP,
         "com.miui.home.preferences.launcher_pulldown_gesture" to Preference.DOWN,
         Preference.SEARCH to Preference.SEARCH,
@@ -106,11 +111,34 @@ class SystemPreferences(private val app: HomeApplication) {
     )
     private val keys = mapping.keys + listOf(ALL_LABELS, WIDGET_LABELS, ShortcutVisibility.KEY,
         BLUR_PACKAGES, TASK_STYLE, RECOMMEND_APPS, ELDERLY_MODE, DESKTOP_MODE)
+    private val assistantMirrors = mapOf(
+        "consistency_open_personal_assistant" to OPEN_PA_KEY,
+        "consistency_switch_personal_assistant" to SWITCH_PA_KEY,
+    )
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             val key = uri?.lastPathSegment ?: return
             if (key == MONOCHROME || key == MONOCHROME_COLOR) return refreshIconBackground()
-            if (key !in keys || app.state.value == null) return
+            // Global App Vault publishes changes through the consistency keys.
+            assistantMirrors[key]?.let { target ->
+                val source = Settings.System.getString(resolver, key) ?: return
+                if (Settings.System.getString(resolver, target) != source) {
+                    runCatching { Settings.System.putString(resolver, target, source) }
+                        .onFailure { Log.w("HomeSettings", "Cannot mirror App Vault selection", it) }
+                }
+                return
+            }
+            if (app.state.value == null) return
+            if (key == SWITCH_PA_KEY) {
+                val enabled = when (Settings.System.getString(resolver, key)) {
+                    PA_NONE -> false
+                    PA_MIUI, PA_GOOGLE -> true
+                    else -> return
+                }
+                app.set(Preference.ASSISTANT, enabled.toString())
+                return
+            }
+            if (key !in keys) return
             app.edit { state ->
                 val next = read(state, key)
                 if (key == ELDERLY_MODE) read(next, DESKTOP_MODE) else next
@@ -131,7 +159,7 @@ class SystemPreferences(private val app: HomeApplication) {
         resolver.registerContentObserver(visibility, true, object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) = app.initialize()
         })
-        for (key in keys + listOf(MONOCHROME, MONOCHROME_COLOR)) {
+        for (key in keys + assistantMirrors.keys + listOf(SWITCH_PA_KEY, MONOCHROME, MONOCHROME_COLOR)) {
             val uri = when (key) {
                 ShortcutVisibility.KEY -> Settings.Secure.getUriFor(key)
                 TASK_STYLE, RECOMMEND_APPS -> Settings.Global.getUriFor(key)
@@ -150,6 +178,11 @@ class SystemPreferences(private val app: HomeApplication) {
         val stock = app.createDeviceProtectedStorageContext()
             .getSharedPreferences("launcher_sharedpreference", Context.MODE_PRIVATE)
         val preferences = synchronized.preferences.toMutableMap()
+        val provider = Settings.System.getString(resolver, SWITCH_PA_KEY)
+            ?: Settings.System.getString(resolver, "consistency_switch_personal_assistant")
+        if (provider == PA_NONE) {
+            preferences[Preference.ASSISTANT] = "false"
+        }
         if (tablet) {
             for (key in listOf(Preference.DOCK_ASSISTANT, Preference.DOCK_SEARCH)) {
                 val enabled = stock.all["${key}_sp_mirror"] as? Boolean ?: continue
@@ -304,6 +337,9 @@ class SystemPreferences(private val app: HomeApplication) {
                     value == app.defaultSlideUpGesture()) continue
                 if (name in Preference.toggles) {
                     val enabled = value == "true"
+                    if (name == Preference.ASSISTANT && enabled && Settings.System.getString(resolver, SWITCH_PA_KEY) == PA_NONE) {
+                        Settings.System.putString(resolver, SWITCH_PA_KEY, PA_MIUI)
+                    }
                     if (name == Preference.DOCK_ASSISTANT || name == Preference.DOCK_SEARCH) {
                         launcherPrefs.edit().putBoolean("${name}_sp_mirror", enabled).apply()
                     }

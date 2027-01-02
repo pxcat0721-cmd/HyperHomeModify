@@ -1,5 +1,7 @@
 package com.miui.home.recents
 
+import com.miui.home.MotionScene
+
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -25,7 +27,9 @@ import android.view.Choreographer
 import android.view.KeyEvent
 import com.miui.home.HomeHaptics
 import android.view.SurfaceControl
+import android.view.View
 import android.view.animation.LinearInterpolator
+import androidx.compose.ui.geometry.Offset
 import com.miui.home.BuildConfig
 import com.miui.home.home
 import com.miui.home.model.isLauncherTablet
@@ -69,7 +73,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         bar.release()
     }
 
-    fun start(downX: Float): Boolean {
+    fun start(downX: Float, forceFromApp: Boolean = false): Boolean {
         // A swipe can enter the gesture monitor before WM has supplied the
         // opening leash. Keep that stream instead of requesting another controller.
         val pending = app.transitions.pendingLaunch
@@ -79,7 +83,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             main.postDelayed({ if (queued === input) replay(pending) }, 350L)
             return true
         }
-        return startNow(downX)
+        return startNow(downX, forceFromApp)
     }
 
     internal fun showFromKey(tasks: List<RecentTask>): Boolean {
@@ -103,11 +107,14 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         input.goal?.let(::release)
     }
 
-    private fun startNow(downX: Float): Boolean {
+    private fun startNow(downX: Float, forceFromApp: Boolean = false): Boolean {
         val binder = recentTasks ?: return false
         if (!binder.isBinderAlive) return false
         if (session?.resumeDrag(downX) == true) return true
-        if (app.desktopFocused || app.overview.value) return false
+        if (forceFromApp) {
+            if (app.overviewMotion.inline) app.overviewMotion.close(animateWallpaper = false)
+            if (app.overview.value) app.overview.value = false
+        } else if (app.desktopFocused || app.overview.value) return false
         session?.cancel()
         val next = Session(downX, app.splitScreen.swipe?.takeIf { it.single })
         next.runner = Runner(owner = next)
@@ -131,7 +138,10 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val accepted = binder.transact(method, parcel, null, IBinder.FLAG_ONEWAY)
             if (accepted) {
                 session = next
-                if (hyper) bar.change(GestureBar.START)
+                if (hyper) {
+                    bar.resetState()
+                    bar.change(GestureBar.START)
+                }
                 app.transitions.beginRecents(next.runner)
                 next.waitForController()
             }
@@ -219,12 +229,14 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         session?.finishStatusAnimation(target)
     }
 
-    internal fun remoteRunner(source: LaunchSource?, token: Long): IBinder = Runner(source, token)
+    internal fun remoteRunner(source: LaunchSource?, token: Long, fromIsland: Boolean = false): IBinder =
+        Runner(source, token, fromIsland = fromIsland)
 
     private inner class Runner(
         val source: LaunchSource? = null,
         val token: Long = 0,
         var owner: Session? = null,
+        val fromIsland: Boolean = false,
     ) : RecentsAnimationRunner() {
         override fun started(controller: RecentsController, apps: List<AnimationTarget>, walls: List<AnimationTarget>) {
             if (token != 0L) {
@@ -237,11 +249,11 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             }
             val current = owner
             if (current == null || session !== current) {
-                controller.finish(token != 0L && source == null)
+                controller.finish(token != 0L && source == null && !fromIsland)
                 (apps + walls).forEach(AnimationTarget::release)
                 return
             }
-            current.attach(controller, apps, walls, source)
+            current.attach(controller, apps, walls, source, fromIsland)
             if (source != null) replay(source)
         }
 
@@ -259,8 +271,8 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             if (launch != null) replay(launch)
         }
 
-        override fun cancelled() {
-            owner?.interrupt()
+        override fun cancelled(toHome: Boolean?, consumed: Boolean) {
+            owner?.interrupt(toHome, consumed)
         }
 
         override fun navigationKey(key: Int) {
@@ -274,9 +286,14 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
     ) : HomeTransitions.ReturnGesture {
         lateinit var runner: Runner
         private val remote get() = runner.token != 0L
+        // A launch controller remains resumable after a swipe takes over its opening animation.
+        private var swipedLaunch = false
         private var controller: RecentsController? = null
         private var lastMergeId = -1
         private var finishing = false
+        private var finishGeneration = 0
+        private var finishRetries = 0
+        private var openedOverview = false
         private var leash: SurfaceControl? = null
         private var desktop: SurfaceControl? = null
         private var geometry: WindowSurface? = null
@@ -289,6 +306,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         private var motionKey = Any()
         private var flight: SurfaceAnimation? = null
         private var rotatingIcon: IconSurface? = null
+        private val pendingIcons = mutableListOf<IconSurface>()
         private var parked = false
         private val animating get() = finishAnimation != null || flight?.running == true
         private var fromTask = false
@@ -298,7 +316,9 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         private val divider = DividerBackground()
         private var element: SurfaceControl? = null
         private var elementRadius = 0f
+        private var fromIslandOpen = false
         private var inherited: WindowSample? = null
+        private var backHookHandoff = false
         private val iosRecents = !tablet && app.state.value?.iosRecents == true
         private val dragSpring = if (iosRecents) SpringMotion(.577, .145) else SpringMotion(.92, .134)
         private var dragTarget: WindowPose? = null
@@ -316,6 +336,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         private var icon: Rect? = null
         private var packageName: String? = null
         private var statusTarget: StatusTarget? = null
+        private var islandOpenTarget: StatusTarget? = null
         private var dragX = 0f
         private var dragUp = 0f
         private var fingerY = 0f
@@ -361,6 +382,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             stopAnimator()
             resuming = false
             fromTask = false
+            openedOverview = false
             if (app.overviewMotion.inline) app.overviewMotion.close()
             destination = Destination.HOME
             settle()
@@ -368,8 +390,13 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
 
         fun takeCards() {
             if (released || finishing || destination != Destination.OVERVIEW) return
-            stopAnimator()
-            complete(Destination.OVERVIEW)
+            val preview = overviewDrag
+            if (preview != null) {
+                finishOverviewEntry(preview)
+            } else {
+                stopAnimator()
+                complete(Destination.OVERVIEW)
+            }
         }
 
         fun reopenCard(id: Int = taskId): Boolean {
@@ -385,18 +412,36 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             return true
         }
 
-        fun interrupt() {
+        fun interrupt(toHome: Boolean? = null, consumed: Boolean = false) {
             if (released) return
             val goal = destination
-            dispose()
-            if (!remote && !finishing) fallback(goal)
+            val wasAttached = controller != null
+            val wasFinishing = finishing
+            val hadOverview = openedOverview || fromTask
+            if (shouldCloseOverviewOnInterrupt(toHome, goal, hadOverview)) {
+                openedOverview = false
+                app.overviewMotion.close(animateWallpaper = false)
+            }
+            if (toHome == false) RecentsNavigation.setRecentsBehindSystemBars(false)
+            val finishedToHome = toHome == true ||
+                (toHome == null && (goal == Destination.HOME || goal == Destination.OVERVIEW))
+            dispose(finishedToHome = finishedToHome)
+            if (shouldFallbackOnInterrupt(remote, wasFinishing, wasAttached, consumed, toHome, goal)) {
+                fallback(goal)
+            }
         }
 
         fun finishStatusAnimation(target: StatusTarget) {
             if (statusTarget === target) complete(Destination.HOME)
         }
 
-        fun attach(control: RecentsController, apps: List<AnimationTarget>, walls: List<AnimationTarget>, source: LaunchSource?) {
+        fun attach(
+            control: RecentsController,
+            apps: List<AnimationTarget>,
+            walls: List<AnimationTarget>,
+            source: LaunchSource?,
+            fromIsland: Boolean = false,
+        ) {
             main.removeCallbacks(timeout)
             controller = control
             targets.addAll(apps)
@@ -406,7 +451,14 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 val status = apps.firstOrNull { it.element && !it.dividerBackground }
                 element = status?.leash
                 elementRadius = status?.elementRadius ?: 0f
-                val launch = source != null
+                val islandBounds = if (fromIsland && status != null) status.startBounds ?: status.bounds else null
+                fromIslandOpen = fromIsland && islandBounds != null && !islandBounds.isEmpty
+                if (fromIsland && !fromIslandOpen) {
+                    complete(Destination.APP)
+                    return
+                }
+                val effectiveSource = source ?: if (fromIslandOpen) LaunchSource(Rect(islandBounds), false) else null
+                val launch = effectiveSource != null
                 desktop = apps.firstOrNull { isHome(it) && !it.element }?.leash
                 val mode = if (launch) 0 else 1
                 fun candidate(it: AnimationTarget) = !it.element && !it.divider && !it.dividerBackground &&
@@ -417,27 +469,38 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 }
                 val target = selected ?: apps.firstOrNull(::candidate)
                 if (target == null) {
-                    complete(if (remote && !launch) Destination.HOME else Destination.APP)
+                    if (source?.fromTask == true && app.overviewMotion.inline) {
+                        app.overviewMotion.close(animateWallpaper = false)
+                    }
+                    complete(if (remote && !launch && !fromIsland) Destination.HOME else Destination.APP)
                     return
                 }
                 val splitLayers = apps + walls.filter { it.dividerBackground || it.divider }
+                // Pass original source so an island launch does not clear an existing widget target for this task.
                 setupTask(target, source, splitLayers)
                 val pkg = packageName
+                if (fromIslandOpen && pkg != null) app.transitions.inheritWidget(taskId, pkg, originUser)
                 if (status != null && pkg != null && status.bounds.height() < screen.height() / 3) {
                     app.systemUi.updateIsland(pkg, status.bounds)
+                }
+                if (fromIslandOpen && pkg != null && islandBounds != null) {
+                    // Notify SystemUI so it hides the expanded card overlay and cancels its timeout.
+                    islandOpenTarget = app.systemUi.beginIslandOpen(pkg, originUser, islandBounds)
                 }
                 app.transitions.endRecents(runner)
                 transaction = SurfaceControl.Transaction()
                 setupDivider(splitLayers, launch)
                 if (BuildConfig.DEBUG) Log.d(TAG, "Attached task=$taskId launch=$launch remote=$remote corners=$corners " +
-                    "inherited=${inherited != null} desktop=${desktop?.isValid == true} element=${element?.isValid == true}")
+                    "inherited=${inherited != null} desktop=${desktop?.isValid == true} element=${element?.isValid == true} " +
+                    "fromIsland=$fromIslandOpen islandBounds=$islandBounds r=$elementRadius")
                 if (remote) {
-                    if (launch) open(source, inherited)
+                    if (launch) open(effectiveSource, inherited)
                     else {
                         val frame = inherited ?: WindowSample(WindowPose.frame(RectF(screen), corners, 1f), 1f)
                         frame.pose.writeBounds(current)
-                        history.record(frame.pose, frame.blur)
+                        history.accept(frame)
                         destination = Destination.HOME
+                        if (inherited == null) app.wallpaperMotion.beginGesture()
                         settle()
                     }
                 } else {
@@ -451,7 +514,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             }.onFailure {
                 val goal = destination
                 Log.w(TAG, "Cannot animate gesture", it)
-                if (remote) complete(if (source == null) Destination.HOME else Destination.APP)
+                if (remote) complete(if (source == null && !fromIsland) Destination.HOME else Destination.APP)
                 else {
                     cancel()
                     fallback(goal)
@@ -510,6 +573,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 else app.transitions.iconTarget(taskId, packageName, originUser,
                     runningTask?.baseIntent?.component ?: origin, source)
             icon = anchor?.bounds
+            backHookHandoff = app.transitions.isBackHookTransfer(taskId)
             inherited = app.transitions.inherit(taskId)?.let { rotation?.toDisplay(it) ?: it }
         }
 
@@ -524,6 +588,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val initial = carried ?: run {
                 val small = RectF(requireNotNull(bounds))
                 val corner = if (fromTask) WindowCorners(app.cardRadius(taskRadius, small.width() / screen.width()))
+                    else if (fromIslandOpen && elementRadius > 0f) WindowCorners(elementRadius)
                     else WindowCorners(minOf(small.width(), small.height()) * (anchor?.widget?.rounding ?: ICON_ROUNDING))
                 val pose = WindowPose.frame(small, corner, if (fromTask) 1f else 0f)
                 val start = if (fromTask) rotation?.taskCard(pose) else rotation?.toDisplay(pose)
@@ -536,6 +601,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         }
 
         fun merge(appeared: List<AnimationTarget>, mergeId: Int, source: LaunchSource?) {
+            app.trial?.stage("window.merge")
             targets.addAll(appeared)
             lastMergeId = mergeId
             val next = appeared.firstOrNull { !it.element && !it.divider && !it.dividerBackground &&
@@ -544,14 +610,43 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val home = appeared.firstOrNull { !it.element && isHome(it) }
             if (BuildConfig.DEBUG) Log.d(TAG, "Merge id=$mergeId task=$taskId next=${next?.id} home=${home != null} launch=${source != null}")
             if (home?.leash?.isValid == true) desktop = home.leash
-            if (next == null && home == null) return
+            if (next == null && home == null) {
+                when (nonTaskMergeAction(finishing, finishRetries)) {
+                    NonTaskMergeAction.IGNORE -> return
+                    NonTaskMergeAction.RETRY_MERGE_FINISH -> {
+                        val goal = destination ?: Destination.APP
+                        finishing = false
+                        finishRetries++
+                        complete(goal)
+                        return
+                    }
+                    NonTaskMergeAction.FORCE_FINISH -> {
+                        val goal = destination ?: Destination.APP
+                        finishGeneration++
+                        finishing = false
+                        controller?.finish(goal != Destination.APP)
+                        dispose()
+                        return
+                    }
+                }
+            }
             finishing = false
+            finishGeneration++
+            finishRetries = 0
             val requested = requestedSlide
             if (requested != null && next != null && requested.id == next.id) {
                 receiveSlide(next, requested)
                 return
             }
+            if (next != null && source?.fromTask != true && (openedOverview || app.overviewMotion.inline)) {
+                openedOverview = false
+                app.overviewMotion.close(animateWallpaper = false)
+            }
             val sample = stopFollowing() ?: history.snapshot()
+            val statusReopening = statusTarget?.reopening == true && next != null && next.component?.packageName == packageName
+            if (next != null && statusReopening) {
+                next.component?.packageName?.let { app.transitions.inheritWidget(next.id, it, next.userId) }
+            }
             if (next != null && next.id != taskId) parkReturn()
             stopAnimator()
             if (app.transitions.returning === this) app.transitions.returning = null
@@ -559,7 +654,11 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             clearPreview()
             app.systemUi.finishReturn(statusTarget)
             statusTarget = null
+            app.systemUi.finishReturn(islandOpenTarget)
+            islandOpenTarget = null
+            fromIslandOpen = false
             resuming = false
+            swipedLaunch = false
             fromTask = false
             if (next == null) {
                 destination = Destination.HOME
@@ -574,13 +673,14 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                     app.transitions.motion.clear(motionKey)
                     motionKey = Any()
                 }
+                backHookHandoff = false
                 history = WindowHistory()
                 lastTarget = null
             }
             parked = false
             val prior = rotation
             setupTask(next, source, appeared)
-            val carried = if (same && sample != null) {
+            val carried = if ((same || statusReopening) && sample != null) {
                 val homeFrame = prior?.toHome(sample) ?: sample
                 rotation?.toDisplay(homeFrame) ?: homeFrame
             } else inherited
@@ -594,13 +694,16 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val target = lastTarget ?: return false
             val frame = history.snapshot() ?: return false
             val tx = SurfaceControl.Transaction()
+            // SF reports unadjusted coordinates. Local samples already include
+            // the page translation, which the workspace will apply again.
             val compositor = flight != null
             stopAnimator(tx)
             // Freeze now. Waiting until the UI draw to stop SF would advance
             // the old window past the frame handed to the workspace.
-            if (compositor) tx.apply()
-            releaseFlight(tx)
-            leash?.takeIf { it.isValid }?.let { tx.setVisibility(it, false) }
+            if (flight != null) tx.apply()
+            val detached = detachFlight(tx)
+            val closingLeash = leash
+            closingLeash?.takeIf { it.isValid }?.let { tx.setVisibility(it, false) }
             val homeFrame = rotation?.toHome(frame) ?: frame
             val local = if (compositor) homeFrame.pose else anchor?.translated(homeFrame.pose, inverse = true) ?: homeFrame.pose
             app.transitions.motion.finishIcon(motionKey, homeFrame.copy(pose = local), rotation?.toHome(target) ?: target,
@@ -608,31 +711,60 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 app.state.value?.durationScale ?: 1f)
             motionKey = Any()
             parked = true
+            app.trial?.stage("window.parkReturn")
             if (app.transitions.returning === this) app.transitions.returning = null
-            applyOnDraw(tx, ready)
+            applyOnDraw(tx, detached, closingLeash, ready)
             // A rejected launch still needs to finish the original return.
             main.postDelayed(timeout, 1100)
             return true
         }
 
-        private fun applyOnDraw(tx: SurfaceControl.Transaction, ready: (() -> Unit)? = null) {
-            if (ready != null) {
-                var pending: (() -> Unit)? = ready
-                val submit = Runnable {
-                    val start = pending
-                    pending = null
+        private fun applyOnDraw(
+            tx: SurfaceControl.Transaction,
+            detached: List<IconSurface> = emptyList(),
+            hiddenLeash: SurfaceControl? = null,
+            ready: (() -> Unit)? = null,
+        ) {
+            if (detached.isNotEmpty()) pendingIcons.addAll(detached)
+            if (ready != null || detached.isNotEmpty()) {
+                var pendingReady: (() -> Unit)? = ready
+                var pendingDetached = detached
+                val fallback = Runnable {
+                    val icons = pendingDetached
+                    pendingDetached = emptyList()
+                    if (icons.isNotEmpty()) {
+                        pendingIcons.removeAll(icons.toSet())
+                        // Force-detach on SurfaceFlinger if ViewRootImpl never submitted a draw frame.
+                        SurfaceControl.Transaction().use { cleanup ->
+                            icons.forEach { it.release(cleanup) }
+                            hiddenLeash?.takeIf { it.isValid && (it !== leash || parked) }
+                                ?.let { cleanup.setVisibility(it, false) }
+                            cleanup.apply()
+                        }
+                    }
+                    val start = pendingReady
+                    pendingReady = null
                     start?.invoke()
                 }
                 tx.addTransactionCommittedListener(service.mainExecutor) {
-                    main.removeCallbacks(submit)
-                    submit.run()
+                    main.removeCallbacks(fallback)
+                    val icons = pendingDetached
+                    pendingDetached = emptyList()
+                    if (icons.isNotEmpty()) {
+                        pendingIcons.removeAll(icons.toSet())
+                        icons.forEach(IconSurface::close)
+                    }
+                    val start = pendingReady
+                    pendingReady = null
+                    start?.invoke()
                 }
                 // A hidden or stopped view may never submit its next buffer.
-                main.postDelayed(submit, 48L)
+                main.postDelayed(fallback, 48L)
             }
             tx.use {
                 val view = app.launcherWindow?.get()?.decorView
-                if (view?.rootSurfaceControl?.applyTransactionOnDraw(tx) == true) view.invalidate()
+                val root = view?.takeIf { it.isAttachedToWindow && it.windowVisibility == View.VISIBLE }?.rootSurfaceControl
+                if (root?.applyTransactionOnDraw(tx) == true) view.invalidate()
                 else tx.apply()
             }
         }
@@ -642,10 +774,10 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             if (syncWithWorkspace && statusTarget != null) return
             val tx = SurfaceControl.Transaction()
             stopAnimator(tx)
-            releaseFlight(tx)
-            leash?.takeIf { it.isValid }?.let { tx.setVisibility(it, false) }
             if (app.transitions.returning === this) app.transitions.returning = null
             if (!syncWithWorkspace) {
+                releaseFlight(tx)
+                leash?.takeIf { it.isValid }?.let { tx.setVisibility(it, false) }
                 app.transitions.motion.clear(motionKey)
                 tx.use { it.apply() }
                 complete(Destination.HOME)
@@ -654,12 +786,15 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
 
             // Retire both leashes on the first frame drawn by the workspace. A new
             // launch can merge into this controller before that frame commits.
+            val detached = detachFlight(tx)
+            val closingLeash = leash
+            closingLeash?.takeIf { it.isValid }?.let { tx.setVisibility(it, false) }
             app.transitions.motion.finishReturn(motionKey)
             RecentsNavigation.update(runner, RecentsNavigation.IDLE)
             parked = true
             motionKey = Any()
             val key = motionKey
-            applyOnDraw(tx) {
+            applyOnDraw(tx, detached, closingLeash) {
                 if (parked && motionKey === key && destination == Destination.HOME) complete(Destination.HOME)
             }
         }
@@ -806,7 +941,8 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val durationScale = app.state.value?.durationScale ?: 1f
             // Retarget the workspace spring at release. The dock's shade
             // alone cannot drive the full-screen scene filter.
-            if (mini) app.transitions.motion.begin(motionKey, source, away = false, durationScale = durationScale)
+            if (mini) app.transitions.motion.begin(motionKey, source, away = false, durationScale = durationScale,
+                scenario = MotionScene.SwipeHome)
             val end = WindowPose.frame(target.bounds, target.radius, 1f)
             val spring = SpringMotion(.88, if (mini) .36 else .40)
             val start = source.pose
@@ -897,15 +1033,16 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             if (following == null) {
                 following = inherited ?: WindowSample(WindowPose.frame(RectF(screen), corners, 1f), 1f)
                 inherited = null
+                if (!remote) app.wallpaperMotion.beginGesture()
                 val first = requireNotNull(following)
-                app.transitions.motion.begin(motionKey, first, true, app.state.value?.durationScale ?: 1f)
+                app.transitions.motion.begin(motionKey, first, true, app.state.value?.durationScale ?: 1f,
+                    scenario = MotionScene.Gesture)
                 drawDrag(first)
             }
             if (frameTime == 0L && !released) {
                 frameTime = now
                 choreographer.postFrameCallback(dragFrame)
             }
-            app.wallpaperMotion.animateTo(WallpaperMotion.APP + .4f * (fraction * 2f).coerceAtMost(1f), following = true)
         }
 
         private val choreographer = Choreographer.getInstance()
@@ -953,7 +1090,8 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 destination = goal
                 return true
             }
-            val confirmed = iosRecents && goal == Destination.OVERVIEW && overviewDrag?.held == true
+            // A corner selected before UP takes precedence over an overview hold in either theme.
+            val confirmed = goal == Destination.OVERVIEW && overviewDrag?.held == true && dock?.selected == null
             if (goal != Destination.APP && !confirmed) {
                 updateDock()
                 if (finishInCorner()) return true
@@ -971,14 +1109,16 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             inherited = sample
             RecentsNavigation.update(runner, RecentsNavigation.DRAG)
             app.transitions.motion.endContinuations()
-            if (fromTask) {
+            if (fromTask || openedOverview) {
                 fromTask = false
+                openedOverview = false
                 app.overviewMotion.close(animateWallpaper = false)
             }
             if (BuildConfig.DEBUG) Log.d(TAG, "Drag takeover task=$taskId width=${sample.pose.width}")
             downX = nextX
             started = SystemClock.uptimeMillis()
             destination = null
+            swipedLaunch = remote && runner.source != null
             resuming = false
             return true
         }
@@ -997,8 +1137,9 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val insideCell = px >= rect.left - side * .18f && px <= rect.right + side * .18f &&
                 py >= rect.top - side * .2f && py <= rect.bottom + side * .4f
             val pose = history.current?.pose?.let { rotation?.toHome(it) ?: it }
-            val movingIcon = pose != null && pose.alpha < .35f && pose.width <= side * 2.2f &&
-                kotlin.math.abs(px - pose.x) < pose.width * .5f && kotlin.math.abs(py - pose.y) < pose.height * .5f
+            val local = if (flight != null) pose else pose?.let { target.translated(it, inverse = true) }
+            val movingIcon = local != null && local.alpha < .35f && local.width <= side * 2.2f &&
+                kotlin.math.abs(px - local.x) < local.width * .5f && kotlin.math.abs(py - local.y) < local.height * .5f
             return target.takeIf { insideCell || movingIcon }
         }
 
@@ -1014,18 +1155,26 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 return false
             }
             if (anchor?.widget != null) return false
+            // EXIT_TO_HOME cannot stay on the reopened task via finish(false); let Launcher startActivity merge it.
+            if (remote && !swipedLaunch) return false
             return reopen()
         }
 
         override fun reopenWidget(id: Long): Boolean {
             if (released || finishing || destination != Destination.HOME || !animating ||
                 anchor?.widget?.itemId != id || statusTarget != null) return false
+            if (remote && !swipedLaunch) return false
             return reopen()
         }
 
         private fun reopen(): Boolean {
             if (BuildConfig.DEBUG) Log.d(TAG, "Reopening closing task $taskId")
             stopAnimator()
+            if (backHookHandoff) {
+                // Do not reuse a SurfaceControl that was elevated above the window.
+                releaseFlight()
+                backHookHandoff = false
+            }
             resuming = true
             destination = Destination.APP
             app.transitions.returning = null
@@ -1051,7 +1200,9 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 app.transitions.returning = this
                 if (overviewDrag?.neighborOpacity == 0f) clearPreview()
             }
-            if (!remote || inherited != null) {
+            // move() consumes the inherited frame before UP. A remote launch
+            // taken over by the finger still owes Shell the final gesture state.
+            if (!remote || following != null || inherited != null) {
                 when (goal) {
                     Destination.HOME -> bar.change(GestureBar.HOME)
                     Destination.APP -> bar.change(GestureBar.APP)
@@ -1086,17 +1237,21 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                         overviewDrag = it
                         app.overviewMotion.drag = it
                     }
-                    val target = app.overviewMotion.destination(preview, side?.recentsBounds() ?: screen)
+                    val target = app.overviewMotion.destination(preview, side?.recentsBounds() ?: screen, split = side != null)
+                    openedOverview = true
                     app.overviewMotion.show(preview)
                     target
                 }
             }
             val island = statusTarget?.island == true
             val relativeHeight = if (home && statusTarget == null) rotation?.homeScreen?.height() ?: screen.height() else screen.height()
+            val relativeY = (icon?.exactCenterY() ?: to.centerY()) / relativeHeight.coerceAtLeast(1)
+            val cardReturn = !home && !resuming && goal == Destination.APP
             val curve = app.state.value?.animationCurve ?: com.miui.home.model.AnimationCurveConfig.Default
-            val spring = TransitionMotion(!home, to.centerY() / relativeHeight,
+            val spring = TransitionMotion(!home, relativeY,
                 overview = goal == Destination.OVERVIEW, island = island,
-                ios = iosRecents && (goal == Destination.OVERVIEW || fromTask), fromTask = fromTask, curve = curve)
+                ios = iosRecents && (goal == Destination.OVERVIEW || fromTask || cardReturn),
+                fromTask = fromTask, cardReturn = cardReturn, curve = curve)
             val speed = app.state.value?.durationScale ?: 1f
             val source = carried ?: stopFollowing() ?: history.snapshot() ?: WindowSample(WindowPose.frame(current, corners, 1f), 1f)
             fun target(): WindowPose {
@@ -1115,13 +1270,30 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 val pose = WindowPose.frame(to, corner, if (home) 0f else 1f)
                 return if (home && statusTarget == null) rotation?.toDisplay(pose) ?: pose else pose
             }
-            val end = target()
+            var end = target()
+            var awaitingTasks = goal == Destination.OVERVIEW && overviewDrag?.taskCount == 0
             lastTarget = end
-            app.transitions.motion.begin(motionKey, source, !home, speed, fromTask, goal == Destination.OVERVIEW)
-            if (runSurfaceAnimation(source, end, goal, spring, speed)) {
+            val previewBlur = if (home && backHookHandoff) app.transitions.motion.takeBackHookPreview() else null
+            val motionSource = if (previewBlur != null) source.copy(blur = previewBlur) else source
+            if (home && backHookHandoff && previewBlur == null) {
+                app.transitions.motion.beginBackHookHandoff(attached = true)
+            }
+            val scenario = when {
+                goal == Destination.OVERVIEW -> MotionScene.AppToOverview
+                home && (remote && !swipedLaunch || backHookHandoff) -> MotionScene.CloseToHome
+                home -> MotionScene.SwipeHome
+                fromTask -> MotionScene.OpenTask
+                !resuming -> MotionScene.Gesture
+                anchor?.widget != null -> MotionScene.OpenWidget
+                else -> MotionScene.OpenIcon
+            }
+            app.transitions.motion.begin(motionKey, motionSource, !home, speed, fromTask,
+                goal == Destination.OVERVIEW, scenario = scenario)
+            if (runSurfaceAnimation(motionSource, end, goal, spring, speed, previewOwned = previewBlur != null)) {
                 clearPreview()
                 return
             }
+            app.trial?.stage("backend.local")
             val animator = ValueAnimator.ofFloat(0f, spring.duration)
             finishAnimation = animator
             animator.interpolator = LinearInterpolator()
@@ -1129,7 +1301,32 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             val status = statusTarget
             val surface = leash
             if (status?.island == true && surface != null) {
-                status.exchange = IslandTransition(app, status, screen, surface, element, animator, ::apply) { toHome ->
+                status.exchange = IslandTransition(
+                    app, status, screen, surface, element, animator, ::apply,
+                    onReopen = { sample ->
+                        // Flip the active RecentsController back to APP before finish so Shell
+                        // does not send the reopened task behind Home.
+                        resuming = true
+                        destination = Destination.APP
+                        history.accept(sample)
+                        if (app.transitions.returning === this) app.transitions.returning = null
+                        RecentsNavigation.update(runner, RecentsNavigation.OPEN)
+                        controller?.willFinishHome(false)
+                        app.transitions.motion.begin(motionKey, sample, away = true, durationScale = speed,
+                            fromTask = fromTask, scenario = MotionScene.OpenIcon)
+                        // EXIT_TO_HOME skips TRANSIT_END_RECENTS_TRANSITION when mOpeningTasks is empty,
+                        // and the closing activity may already be finishing; start it to merge into RecentsController.
+                        if (remote) {
+                            val launchIntent = runningTask?.baseIntent?.let { Intent(it) }
+                                ?: origin?.let { Intent(Intent.ACTION_MAIN).setComponent(it) }
+                            if (launchIntent != null) {
+                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                                runCatching { app.startActivity(launchIntent) }
+                                    .onFailure { Log.w(TAG, "Failed to reopen task=$taskId from island", it) }
+                            }
+                        }
+                    },
+                ) { toHome ->
                     complete(if (toHome) Destination.HOME else Destination.APP)
                 }
             }
@@ -1144,16 +1341,41 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             } else 0f
             animator.addUpdateListener {
                 val t = it.animatedValue as Float
+                // Resolve a cold overview's live window against the same list as its snapshot.
+                if (awaitingTasks) {
+                    val preview = overviewDrag
+                    if (preview != null && preview.taskCount > 0) {
+                        awaitingTasks = false
+                        to.set(app.overviewMotion.destination(preview, side?.recentsBounds() ?: screen, split = side != null))
+                        end = target()
+                        lastTarget = end
+                    }
+                }
                 val destination = if (status != null) {
                     to.set(status.bounds)
                     target()
                 } else end
                 val base = spring.travel(t, source, destination, speed)
-                val pose = if (home && status == null) anchor?.translated(base, rotation = rotation) ?: base else base
-                if (goal == Destination.OVERVIEW) overviewDrag?.settling = spring.overviewSettle(t, settleVelocity)
-                else if (t < .095f) overviewDrag?.retreat(1f - t / .095f)
+                val preview = overviewDrag?.takeIf { goal == Destination.OVERVIEW }
+                val offset = preview?.gridOffset ?: Offset.Zero
+                val scrolling = offset != Offset.Zero
+                if (preview != null) {
+                    preview.settling = spring.overviewSettle(t, settleVelocity)
+                    if (scrolling && preview.settling >= 1f) {
+                        finishOverviewEntry(preview)
+                        return@addUpdateListener
+                    }
+                    preview.gridWindowMoving = scrolling
+                } else if (t < .095f) overviewDrag?.retreat(1f - t / .095f)
                 else clearPreview()
-                apply(pose, spring.shade(t, source))
+                // Apply grid travel after the spring so the live leash and the snapshot
+                // move by the same distance even at the start of the transition.
+                val pose = when {
+                    home && status == null -> anchor?.translated(base, rotation = rotation) ?: base
+                    scrolling -> base.copy(x = base.x + offset.x, y = base.y + offset.y)
+                    else -> base
+                }
+                apply(pose, spring.shade(t, motionSource))
             }
             animator.addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
@@ -1174,15 +1396,29 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             if (!released) main.postDelayed(timeout, animator.duration + 500)
         }
 
+        private fun finishOverviewEntry(preview: OverviewDrag) {
+            if (finishAnimation == null) return
+            stopAnimator()
+            preview.settling = 1f
+            preview.gridWindowMoving = false
+            // Retire the leash in the same frame that draws the interactive thumbnail.
+            val tx = SurfaceControl.Transaction()
+            split?.hide(tx) ?: leash?.takeIf { it.isValid }?.let { tx.setAlpha(it, 0f) }
+            applyOnDraw(tx) {
+                if (overviewDrag === preview && destination == Destination.OVERVIEW) complete(Destination.OVERVIEW)
+            }
+        }
+
         private fun runSurfaceAnimation(
             source: WindowSample,
             end: WindowPose,
             goal: Destination,
             spring: TransitionMotion,
             speed: Float,
+            previewOwned: Boolean = false,
         ): Boolean {
             // SfAnimDelegate.canUseSfMode uses the local driver for rotation.
-            if (split != null || statusTarget != null || fromTask || goal == Destination.OVERVIEW) return false
+            if (split != null || statusTarget != null || fromIslandOpen || fromTask || goal == Destination.OVERVIEW) return false
             val window = leash ?: return false
             val home = desktop ?: return false
             val pkg = packageName ?: return false
@@ -1192,6 +1428,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 if (rotatingIcon == null) rotatingIcon = IconSurface.create(app, pkg, home, bounds, tx, anchor)
                 return false
             }
+            if (flight?.transferredImage != null) releaseFlight(tx)
             val animation = flight ?: SurfaceAnimation.create(app, pkg, window, home, bounds, tx, anchor) ?: return false
             flight = animation
             val item = anchor
@@ -1203,20 +1440,33 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 val seconds = (System.nanoTime() - startNanos) / 1_000_000_000f / speed
                 val blur = spring.shade(seconds, source)
                 history.accept(sample.copy(blur = blur))
-                // Size can settle before the position spring overshoots. Keep
-                // one owner until the final SF callback, including its badge.
-                app.transitions.motion.window(key, id, pkg, sample.pose, blur,
-                    surfaceIcon = true, target = item)
+                // Leaving a moving icon or widget alone on the transparent client target can
+                // accumulate old frames. Hand it to Home on the same draw that detaches it.
+                if (goal == Destination.HOME && animation.running && animation.transferredImage == null &&
+                    windowOpacity(sample.pose.alpha) == 0f) {
+                    val view = app.launcherWindow?.get()?.decorView
+                    if (view?.isAttachedToWindow == true && view.windowVisibility == View.VISIBLE) {
+                        val retire = SurfaceControl.Transaction()
+                        val detached = animation.transferIcon(retire)
+                        if (detached == null) retire.close() else applyOnDraw(retire, listOf(detached))
+                    }
+                }
+                val transferredIcon = animation.transferredImage
+                val pose = if (transferredIcon == null) sample.pose else item?.translated(sample.pose) ?: sample.pose
+                app.transitions.motion.window(key, id, pkg, pose, blur,
+                    surfaceIcon = transferredIcon == null, target = item, transferredIcon = transferredIcon)
             }
             return runCatching {
                 for (wall in wallpapers) if (wall.isValid) tx.setVisibility(wall, true).setAlpha(wall, 1f)
                 tx.setVisibility(home, true).setAlpha(home, 1f)
                 record(source)
-                animation.start(tx, source, end, goal == Destination.APP, speed, ::record) {
+                animation.start(tx, source, end, goal == Destination.APP, speed, ::record,
+                    overlayIcon = goal == Destination.HOME && backHookHandoff && !previewOwned) {
                     if (flight === animation && motionKey === key) {
                         if (goal == Destination.HOME) finishReturn(syncWithWorkspace = true) else complete(goal)
                     }
                 }
+                app.trial?.stage("backend.sf")
                 main.postDelayed(timeout, (spring.duration * 1000 * speed).toLong() + 650)
                 true
             }.getOrElse {
@@ -1226,16 +1476,43 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             }
         }
 
+        private fun detachFlight(tx: SurfaceControl.Transaction): List<IconSurface> = buildList {
+            rotatingIcon?.let {
+                it.detach(tx)
+                add(it)
+            }
+            rotatingIcon = null
+            flight?.detach(tx)?.let(::add)
+            flight = null
+        }
+
         private fun releaseFlight(tx: SurfaceControl.Transaction? = transaction) {
-            if (tx == null) return
             rotatingIcon?.release(tx)
             rotatingIcon = null
             flight?.release(tx)
             flight = null
         }
 
+        private fun flushPendingIcons(tx: SurfaceControl.Transaction? = null) {
+            if (pendingIcons.isEmpty()) return
+            val icons = pendingIcons.toList()
+            pendingIcons.clear()
+            if (tx != null) {
+                icons.forEach { it.release(tx) }
+            } else {
+                SurfaceControl.Transaction().use { cleanup ->
+                    icons.forEach { it.release(cleanup) }
+                    cleanup.apply()
+                }
+            }
+        }
+
         private fun complete(goal: Destination) {
             if (released || finishing) return
+            if (goal == Destination.APP && (fromTask || openedOverview)) {
+                openedOverview = false
+                app.overviewMotion.close(animateWallpaper = false)
+            }
             val control = controller
             val toHome = goal != Destination.APP
             if (control != null && side != null && !docking && control.finishSplit(taskId, toHome)) {
@@ -1244,16 +1521,32 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             }
             if (control != null && app.splitScreen.supportsDock && !docking) {
                 val seen = lastMergeId
+                val generation = ++finishGeneration
                 finishing = true
                 main.removeCallbacks(timeout)
-                val sent = control.finishAfterMerge(toHome, seen) { accepted ->
-                    if (released || !finishing || seen != lastMergeId) return@finishAfterMerge
-                    if (accepted) dispose()
-                    // A rejected finish is followed by onTasksAppeared, which owns the next animation.
+                val sent = control.finishAfterMerge(toHome, seen) { accepted, currentMergeId ->
+                    if (released || !finishing || finishGeneration != generation) return@finishAfterMerge
+                    if (accepted) {
+                        dispose()
+                    } else if (currentMergeId >= 0 && currentMergeId != seen && finishRetries < MAX_MERGE_FINISH_RETRIES) {
+                        // A rejected finish is normally followed by onTasksAppeared. If that callback
+                        // was dropped or contained no app/home task, retry finishing so Shell never stalls.
+                        main.postDelayed({
+                            if (!released && finishing && finishGeneration == generation) {
+                                if (lastMergeId == seen) lastMergeId = currentMergeId
+                                finishRetries++
+                                finishing = false
+                                complete(goal)
+                            }
+                        }, 120L)
+                    } else {
+                        // Let the 450 ms finishGeneration-guarded fallback handle force-finish so
+                        // an in-flight oneway onTasksAppeared for a newly launched app can still take over.
+                    }
                 }
                 if (sent) {
                     main.postDelayed({
-                        if (!released && finishing && lastMergeId == seen) {
+                        if (!released && finishing && finishGeneration == generation) {
                             control.finish(toHome)
                             dispose()
                         }
@@ -1283,7 +1576,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 desktop?.takeIf { it.isValid }?.let { home ->
                     tx.setVisibility(home, true).setAlpha(home, 1f)
                     if (slideFraction == null) {
-                        val animateIcon = !docking && !fromTask && statusTarget == null && icon != null &&
+                        val animateIcon = !docking && !fromTask && !fromIslandOpen && statusTarget == null && icon != null &&
                             (destination == Destination.HOME || resuming || alpha < 1f)
                         val iconPose = if (animateIcon) rotation?.toHome(pose) ?: pose else pose
                         app.transitions.motion.window(motionKey, taskId, if (animateIcon) packageName else null, iconPose,
@@ -1296,6 +1589,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 val islandLayer = (exchange?.elementSurface ?: element)?.takeIf { it.isValid }
                 val opacity = when {
                     exchange != null && islandLayer == null -> 1f
+                    fromIslandOpen && islandLayer != null -> windowOpacity(alpha)
                     iconLayer != null || rotation != null && !fromTask && icon != null && !docking &&
                         statusTarget == null && desktop?.isValid == true -> windowOpacity(alpha)
                     else -> alpha
@@ -1311,7 +1605,7 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                     // The element is a full-size window supplied by SystemUI.
                     // It travels beneath the app, with the very same crop and
                     // transform. Only the foreground application fades away.
-                    val show = exchange != null || destination == null && dock?.selected == null
+                    val show = exchange != null || fromIslandOpen || destination == null && dock?.selected == null
                     tx.setVisibility(islandLayer, show)
                     if (show) {
                         desktop?.takeIf { it.isValid }?.let { tx.setLayer(it, 2) }
@@ -1325,14 +1619,29 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
 
         fun cancel() {
             if (released) return
-            if (finishing) return dispose()
             if (docking) {
                 complete(requireNotNull(destination))
                 return
             }
+            if (finishing) {
+                val toHome = destination != null && destination != Destination.APP
+                if (!toHome && (openedOverview || fromTask)) {
+                    openedOverview = false
+                    app.overviewMotion.close(animateWallpaper = false)
+                }
+                finishGeneration++
+                controller?.finish(toHome)
+                dispose(finishedToHome = toHome)
+                return
+            }
+            if (openedOverview || fromTask) {
+                openedOverview = false
+                app.overviewMotion.close(animateWallpaper = false)
+            }
             if (controller != null) app.wallpaperMotion.animateTo(WallpaperMotion.APP)
+            RecentsNavigation.setRecentsBehindSystemBars(false)
             controller?.finish(false)
-            dispose()
+            dispose(finishedToHome = false)
         }
 
         private fun clearPreview() {
@@ -1350,9 +1659,12 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             finishAnimation = null
         }
 
-        private fun dispose() {
+        private fun dispose(
+            finishedToHome: Boolean = destination == Destination.HOME || destination == Destination.OVERVIEW,
+        ) {
             if (released) return
             released = true
+            finishGeneration++
             requestedSlide?.ready?.invoke()
             requestedSlide = null
             stopFollowing()
@@ -1360,29 +1672,40 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             if (docking && destination == Destination.HOME) app.transitions.motion.finishReturn(motionKey)
             else app.transitions.motion.clear(motionKey)
             app.systemUi.finishReturn(statusTarget)
+            app.systemUi.finishReturn(islandOpenTarget)
+            islandOpenTarget = null
             app.transitions.endRecents(runner)
             if (runner.owner === this) runner.owner = null
             if (app.transitions.returning === this) app.transitions.returning = null
             if (session === this) {
-                if (!docking && (destination == Destination.HOME || destination == Destination.OVERVIEW)) {
+                if (!docking && finishedToHome) {
                     lastReturn = SystemClock.uptimeMillis()
                 }
                 session = null
                 RecentsNavigation.update(runner, RecentsNavigation.IDLE)
+                if (finishedToHome) {
+                    RecentsNavigation.setRecentsBehindSystemBars(true)
+                }
             }
             clearDock()
             stopAnimator()
-            transaction?.let { tx ->
-                releaseFlight()
+            val tx = transaction
+            if (tx != null) {
+                releaseFlight(tx)
+                flushPendingIcons(tx)
                 divider.finish(tx)
                 tx.apply()
                 tx.close()
+            } else {
+                releaseFlight(null)
+                flushPendingIcons(null)
             }
             transaction = null
             targets.forEach(AnimationTarget::release)
             targets.clear()
             wallpapers = emptyList()
             element = null
+            fromIslandOpen = false
             leash = null
             split = null
             desktop = null
@@ -1396,5 +1719,81 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
         val barSupported by lazy { runCatching { Class.forName("android.view.IBarFollowAnimationRunner") }.isSuccess }
         const val START_RECENTS = 6
         const val START_RECENTS_HYPER = 9
+        const val MAX_MERGE_FINISH_RETRIES = 2
     }
+}
+
+internal enum class NonTaskMergeAction { IGNORE, RETRY_MERGE_FINISH, FORCE_FINISH }
+
+internal fun nonTaskMergeAction(finishing: Boolean, retries: Int): NonTaskMergeAction = when {
+    !finishing -> NonTaskMergeAction.IGNORE
+    retries < 2 -> NonTaskMergeAction.RETRY_MERGE_FINISH
+    else -> NonTaskMergeAction.FORCE_FINISH
+}
+
+internal fun shouldCloseOverviewOnInterrupt(
+    toHome: Boolean?,
+    goal: SwipeUpTransition.Destination?,
+    hadOverview: Boolean,
+): Boolean {
+    if (!hadOverview) return false
+    return toHome == false || (toHome == true && goal != SwipeUpTransition.Destination.OVERVIEW)
+}
+
+internal fun shouldFallbackOnInterrupt(
+    remote: Boolean,
+    wasFinishing: Boolean,
+    wasAttached: Boolean,
+    consumed: Boolean,
+    toHome: Boolean?,
+    goal: SwipeUpTransition.Destination?,
+): Boolean {
+    if (remote || wasFinishing || goal == null) return false
+    return !wasAttached || consumed || (toHome == true && goal == SwipeUpTransition.Destination.OVERVIEW)
+}
+
+internal fun shouldUseInlineOverview(
+    homeVisible: Boolean,
+    overviewFocused: Boolean,
+    externalAppForeground: Boolean,
+): Boolean = homeVisible && (overviewFocused || !externalAppForeground)
+
+internal fun isExternalAppTask(
+    topPackage: String?,
+    topClassName: String?,
+    homePackage: String,
+    activityType: Int?,
+    isHomeBase: Boolean,
+): Boolean {
+    if (activityType == 2 || activityType == 3 || isHomeBase) return false
+    if (topPackage.isNullOrBlank()) return false
+    if (topPackage == homePackage &&
+        (topClassName == Launcher::class.java.name ||
+            topClassName == com.miui.home.launcher.SecondaryDisplayLauncher::class.java.name ||
+            topClassName == RecentsActivity::class.java.name)
+    ) return false
+    if (topPackage == "com.miui.personalassistant" ||
+        topPackage == "com.mi.globalminusscreen" ||
+        topPackage == "com.android.quicksearchbox") return false
+    return true
+}
+
+/**
+ * Only start a fresh Genie opening transition when launching from the icon bounds.
+ * Gesture cancellations (`!resuming`) and mid-air takeovers without an existing mesh
+ * must settle the live window from its current pose instead of restarting from the icon.
+ */
+internal fun shouldUseIosGenie(
+    opening: Boolean,
+    resuming: Boolean,
+    startPose: WindowPose,
+    iconWidth: Float,
+    iconHeight: Float,
+): Boolean {
+    if (!opening) return true
+    if (!resuming) return false
+    if (iconWidth <= 0f || iconHeight <= 0f) return false
+    return startPose.alpha <= .05f &&
+        startPose.width <= iconWidth * 1.15f &&
+        startPose.height <= iconHeight * 1.15f
 }

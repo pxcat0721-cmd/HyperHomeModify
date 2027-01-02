@@ -30,15 +30,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.kyant.shapes.RoundedRectangle
 import com.miui.home.R
 import com.miui.home.model.Preference
+import com.miui.home.recents.RecentLayout
 import com.miui.home.ui.Illustration
 import com.miui.home.ui.MotionIllustration
 import com.miui.home.ui.settingLabel
@@ -54,6 +54,7 @@ internal fun StylePreviews(
     backOnRight: Boolean = true,
     lineHidden: Boolean = false,
     tablet: Boolean = false,
+    legacyWaterfall: Boolean = false,
     onSelect: (String) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
@@ -126,7 +127,9 @@ internal fun StylePreviews(
                             option == "elderlyMan" -> "jeejen_mode_animation"
                             else -> null
                         }
-                        if (animation != null) {
+                        if (legacyWaterfall && key == Preference.RECENTS && option == "vertical") {
+                            Miniature(key, option, backOnRight, surface, legacyWaterfall = true)
+                        } else if (animation != null) {
                             MotionIllustration(animation, surface) {
                                 if (option == "elderlyMan") {
                                     Illustration("jeejen_mode_icon.svg", surface, if (tablet) 900 else 432) {
@@ -165,13 +168,10 @@ internal fun StylePreviews(
 }
 
 @Composable
-private fun Miniature(key: String, option: String, backOnRight: Boolean, modifier: Modifier) {
-    val locale = LocalConfiguration.current.locales[0]
-    val use24Hour = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
-    val previewTime = remember(locale, use24Hour) {
-        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, if (use24Hour) "Hm" else "hm")
-        java.time.LocalTime.of(14, 32).format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
-    }
+private fun Miniature(
+    key: String, option: String, backOnRight: Boolean, modifier: Modifier, legacyWaterfall: Boolean = false,
+) {
+    val previewTime = stringResource(R.string.style_preview_time)
     val gradient = remember { Brush.verticalGradient(listOf(Color(0xFF4170FF), Color(0xFF5ABAFF))) }
     val paint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -188,7 +188,7 @@ private fun Miniature(key: String, option: String, backOnRight: Boolean, modifie
         val factor = size.width / 100f
         withTransform({ scale(factor, factor, Offset.Zero) }) {
             when (key) {
-                Preference.RECENTS -> recentStyle(option)
+                Preference.RECENTS -> recentStyle(option, legacyWaterfall)
                 else -> miniatureHome(key, option, paint, gesture?.value ?: 0f, backOnRight, previewTime)
             }
         }
@@ -260,14 +260,23 @@ private fun DrawScope.tile(x: Float, y: Float, w: Float, h: Float, radius: Float
     drawContinuousRect(Color.White.copy(alpha = opacity), Offset(x, y), Size(w, h), radius)
 }
 
-private fun DrawScope.recentStyle(style: String) {
+private fun DrawScope.recentStyle(style: String, legacyWaterfall: Boolean) {
     fun task(x: Float, y: Float, w: Float, h: Float, alpha: Float) {
         tile(x, y - 9f, 7.5f, 7.5f, 2f, alpha)
         tile(x, y, w, h, 5.4f, alpha)
     }
     when (style) {
-        "vertical" -> for (r in 0..1) for (c in 0..1) {
-            task(7.5f + c * 44f, 43.5f + r * 85f, 40.5f, 68.5f, .30f)
+        "vertical" -> {
+            val height = 68.5f
+            val firstColumn = if (layoutDirection == LayoutDirection.Rtl) 1 else 0
+            for (column in 0..1) {
+                val x = 7.5f + column * 44f
+                val firstHeight = if (legacyWaterfall && column == firstColumn) {
+                    height * RecentLayout.WATERFALL_HEIGHT_RATIO
+                } else height
+                task(x, 43.5f, 40.5f, firstHeight, .30f)
+                task(x, 43.5f + firstHeight + 15.7f, 40.5f, height, .30f)
+            }
         }
         "horizontal" -> for (i in -1..1) task(22f + i * 63f, 43f, 56f, 94f, .30f)
         else -> {

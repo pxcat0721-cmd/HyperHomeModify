@@ -1,6 +1,7 @@
 package com.miui.home.recents
 
 import android.app.ActivityManager
+import android.app.TaskInfo
 import android.content.pm.ActivityInfo
 import android.content.res.Resources
 import android.graphics.Point
@@ -218,11 +219,21 @@ internal class SurfaceCorners {
 }
 
 private val windowingMode by lazy {
-    runCatching { ActivityManager.RunningTaskInfo::class.java.getMethod("getWindowingMode") }.getOrNull()
+    runCatching { TaskInfo::class.java.getMethod("getWindowingMode") }.getOrNull()
 }
 
+private val activityTypeMethod by lazy {
+    runCatching { TaskInfo::class.java.getMethod("getActivityType") }.getOrNull()
+}
+
+internal fun TaskInfo.taskWindowingMode(): Int? =
+    runCatching { windowingMode?.invoke(this) as? Int }.getOrNull()
+
+internal fun TaskInfo.taskActivityType(): Int? =
+    runCatching { activityTypeMethod?.invoke(this) as? Int }.getOrNull()
+
 internal fun ActivityManager.RunningTaskInfo.isFullscreenTask(): Boolean =
-    runCatching { windowingMode?.invoke(this) as? Int }.getOrNull()?.let { it == 1 } ?: true
+    taskWindowingMode()?.let { it == 1 } ?: true
 
 // The transition root keeps its starting orientation until Shell finishes.
 // On entry the task buffer is already turned inside a portrait leash. On
@@ -326,14 +337,17 @@ private val surfaceMatrix by lazy {
 }
 
 /** All bounds and radii in a WindowPose are in display space, before the leash transform. */
-internal class WindowSurface(private val screen: Rect) {
+internal class WindowSurface(private val screen: Rect, private val iconExtension: Boolean = false) {
     private val crop = Rect()
     private val corners = SurfaceCorners()
 
     fun place(tx: SurfaceControl.Transaction, leash: SurfaceControl, pose: WindowPose, centered: Boolean = false) {
-        val scale = max(pose.width / screen.width(), pose.height / screen.height()).coerceAtLeast(.01f)
+        val fitWidth = pose.width / screen.width()
+        val scale = (if (iconExtension) fitWidth else max(fitWidth, pose.height / screen.height())).coerceAtLeast(.01f)
         crop.set(0, 0, (pose.width / scale).roundToInt().coerceAtLeast(1), (pose.height / scale).roundToInt().coerceAtLeast(1))
-        if (centered || pose.rotation != 0f) crop.offsetTo((screen.width() - crop.width()) / 2, (screen.height() - crop.height()) / 2)
+        if (centered || (pose.rotation != 0f && !iconExtension)) {
+            crop.offsetTo((screen.width() - crop.width()) / 2, (screen.height() - crop.height()) / 2)
+        }
         if (pose.rotation != 0f) {
             val radians = Math.toRadians(pose.rotation.toDouble())
             val c = cos(radians).toFloat() * scale

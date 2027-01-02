@@ -1,5 +1,6 @@
 package com.rust.hyper_launcher.recents
 
+import android.app.ActivityManager
 import android.app.Service
 import android.content.Intent
 import android.graphics.Rect
@@ -10,11 +11,15 @@ import android.content.res.Configuration
 import com.miui.home.recents.LauncherProxy
 import com.miui.home.recents.NavigationGestures
 import android.os.IBinder
+import androidx.core.content.getSystemService
 import com.android.systemui.shared.recents.IOverviewProxy
 import com.miui.home.home
 import com.miui.home.model.isLauncherTablet
 import com.miui.home.recents.RecentsActivity
 import com.miui.home.recents.TaskRepository
+import com.miui.home.recents.isExternalAppTask
+import com.miui.home.recents.shouldUseInlineOverview
+import com.miui.home.recents.taskActivityType
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -27,12 +32,29 @@ class TouchInteractionService : Service() {
     private var disabled = 0
     private var pendingOverview: Job? = null
 
+    private val activityManager by lazy { getSystemService<ActivityManager>() }
+
+    @Suppress("DEPRECATION")
+    private fun isExternalAppForeground(): Boolean {
+        val task = runCatching { activityManager?.getRunningTasks(1)?.firstOrNull() }.getOrNull() ?: return false
+        val top = task.topActivity
+        return isExternalAppTask(
+            topPackage = top?.packageName,
+            topClassName = top?.className,
+            homePackage = packageName,
+            activityType = task.taskActivityType(),
+            isHomeBase = task.baseIntent.hasCategory(Intent.CATEGORY_HOME),
+        )
+    }
+
     private fun openOverview() {
         home.scope.launch(Dispatchers.Main) {
             if (disabled and DISABLE_RECENT != 0) return@launch
-            if (home.visible.value) {
+            val external = !home.overviewFocused && isExternalAppForeground()
+            if (shouldUseInlineOverview(home.visible.value, home.overviewFocused, external)) {
                 if (!home.overviewMotion.inline) home.overviewMotion.show()
             } else {
+                if (external && home.overviewMotion.inline) home.overviewMotion.close(animateWallpaper = false)
                 startActivity(Intent(this@TouchInteractionService, RecentsActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }
@@ -40,8 +62,15 @@ class TouchInteractionService : Service() {
     }
 
     private fun showFromSystem() {
-        if (disabled and DISABLE_RECENT != 0 || home.overview.value || pendingOverview?.isActive == true) return
-        if (home.visible.value) {
+        if (disabled and DISABLE_RECENT != 0 || pendingOverview?.isActive == true) return
+        val external = !home.overviewFocused && isExternalAppForeground()
+        if (home.overview.value) {
+            if (external && home.transitions.gestures?.active != true) {
+                home.overviewMotion.close(animateWallpaper = false)
+                home.overview.value = false
+            } else return
+        }
+        if (shouldUseInlineOverview(home.visible.value, home.overviewFocused, external)) {
             openOverview()
             return
         }
@@ -55,7 +84,9 @@ class TouchInteractionService : Service() {
                 repository.release()
             }
             if (disabled and DISABLE_RECENT != 0 || home.overview.value) return@launch
-            if (home.visible.value || home.transitions.gestures?.showFromKey(tasks) != true) openOverview()
+            val externalNow = !home.overviewFocused && isExternalAppForeground()
+            val inline = shouldUseInlineOverview(home.visible.value, home.overviewFocused, externalNow)
+            if (inline || home.transitions.gestures?.showFromKey(tasks) != true) openOverview()
         }
     }
 
@@ -80,7 +111,10 @@ class TouchInteractionService : Service() {
         override fun onOverviewToggle() {
             mainExecutor.execute {
                 if (home.recentsKeyboard.suppressToggle) return@execute
-                if (home.overview.value || pendingOverview?.isActive == true) hideOverview() else showFromSystem()
+                val stale = home.overview.value && !home.overviewFocused &&
+                    home.transitions.gestures?.active != true && isExternalAppForeground()
+                if (!stale && (home.overview.value || pendingOverview?.isActive == true)) hideOverview()
+                else showFromSystem()
             }
         }
 

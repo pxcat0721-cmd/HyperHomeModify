@@ -181,6 +181,8 @@
     <string name="stack">スタック</string>
     <string name="vertical">縦</string>
     <string name="horizontal">横</string>
+    <string name="legacy_waterfall">従来の滝型レイアウトを使用</string>
+    <string name="legacy_waterfall_summary">MIUI 10 のように縦方向のカードを左右の列でずらして表示します</string>
     <string name="show_memory">メモリの状態を表示</string>
     <string name="blur_preview">アプリのプレビューをぼかす</string>
     <string name="recent_blur_preview">\"最近のタスク\"でプレビューをぼかす</string>
@@ -319,6 +321,8 @@
     <string name="edit_widget">編集</string>
     <string name="widget_add_photo">写真を追加</string>
     <string name="widget_photo_position">%2$d 枚中 %1$d 枚目</string>
+    <string name="widget_photo_crop_hint">ドラッグまたはピンチで表示範囲を調整</string>
+    <string name="widget_photo_reset_crop">範囲をリセット</string>
     <string name="extract_widget">スタックから出す</string>
     <string name="unstack">スタックを解除</string>
     <string name="next_widget">次のウィジェット</string>

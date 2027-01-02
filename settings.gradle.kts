@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "OpenMiuiHome"
 include(":app")
+include(":fixtures")
+project(":fixtures").projectDir = file("tools/benchmark/fixtures")

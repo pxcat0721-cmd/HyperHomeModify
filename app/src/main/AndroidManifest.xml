@@ -13,6 +13,9 @@
         <package android:name="com.miui.personalassistant" />
         <package android:name="com.android.quicksearchbox" />
         <package android:name="com.miui.weather2" />
+        <package android:name="com.miui.gallery" />
+        <package android:name="com.android.thememanager" />
+        <package android:name="com.google.android.apps.restore" />
     </queries>
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />

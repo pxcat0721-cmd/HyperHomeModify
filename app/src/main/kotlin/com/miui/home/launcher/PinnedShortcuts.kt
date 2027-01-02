@@ -60,7 +60,8 @@ class PinnedShortcuts(private val app: HomeApplication) {
                 val item = item(info)
                 app.change { state ->
                     if (state.locked || contains(state, item)) return@change state
-                    val layout = state.workspace.place(item, target, combine)
+                    val invisible = app.catalog.value.invisibleIds(state)
+                    val layout = state.workspace.place(item, target, combine, invisible)
                     if (layout == state.workspace) return@change state
                     val pinned = pinned(pkg, user).map { it.id }
                     if (info.id !in pinned) {

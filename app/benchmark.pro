@@ -1,0 +1,1 @@
+-keep class com.miui.home.benchmark.Playback { public static void main(java.lang.String[]); }

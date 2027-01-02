@@ -1,5 +1,7 @@
 package com.miui.home.launcher
 
+import com.miui.home.MotionScene
+
 import android.app.ActivityOptions
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
@@ -22,6 +24,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import com.miui.home.recents.HomeTransitions
+import com.miui.home.recents.RecentsNavigation
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -111,6 +114,7 @@ open class Launcher : ComponentActivity() {
         if (primary) {
             launcherPreferences.registerOnSharedPreferenceChangeListener(gridListener)
             search.state(1)
+            home.retryMissingMaml()
             widgets.start()
             home.launcherWindow = java.lang.ref.WeakReference(window)
             home.visible.value = true
@@ -119,6 +123,10 @@ open class Launcher : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (primary) {
+            val scene = MotionScene.Resume.start()
+            android.view.Choreographer.getInstance().postFrameCallback { scene.close() }
+        }
         assistant.state(3)
         if (primary) {
             search.resume()
@@ -126,6 +134,10 @@ open class Launcher : ComponentActivity() {
             home.apps.marketIcons.refresh()
             if (home.state.value?.laptop == true) home.desktopWindows.refresh()
             home.resumed = true
+            home.launcherFocused = hasWindowFocus()
+            if (home.launcherFocused && home.transitions.gestures?.active != true) {
+                RecentsNavigation.setRecentsBehindSystemBars(true)
+            }
             home.appDock?.onHome()
             consumeGridRequest()
             home.badgeStore.onAppResumed()
@@ -143,14 +155,25 @@ open class Launcher : ComponentActivity() {
         userPresent?.onPause()
         finishShadePull()
         search.pause()
-        if (primary) home.resumed = false
+        if (primary) {
+            home.resumed = false
+            home.launcherFocused = false
+        }
         assistant.state(1)
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) userPresent?.show() else focusLostEvents++
+        if (primary) home.launcherFocused = hasFocus
+        if (hasFocus) {
+            if (primary && home.transitions.gestures?.active != true) {
+                RecentsNavigation.setRecentsBehindSystemBars(true)
+            }
+            userPresent?.show()
+        } else {
+            focusLostEvents++
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -201,7 +224,9 @@ open class Launcher : ComponentActivity() {
         search.state(0)
         if (primary && home.launcherWindow?.get() === window) {
             home.launcherWindow = null
+            home.launcherFocused = false
             home.visible.value = false
+            home.wallpaperMotion.homeHidden()
             home.overviewMotion.close(animateWallpaper = false)
         }
         widgets.stop()
@@ -445,8 +470,8 @@ open class Launcher : ComponentActivity() {
 
     private fun startApp(item: Item, entry: AppEntry?, bounds: Rect?, options: ActivityOptions?) {
         runCatching {
-            home.apps.start(item, entry, bounds, options)
-            if (entry != null) {
+            MotionScene.LaunchRequest.start().use { home.apps.start(item, entry, bounds, options) }
+            if (entry != null && home.trial == null) {
                 home.markLaunched(entry.key)
                 val usage = home.getSharedPreferences("app_usage", MODE_PRIVATE)
                 usage.edit().putLong(entry.key.key, usage.getLong(entry.key.key, 0) + 1L).apply()

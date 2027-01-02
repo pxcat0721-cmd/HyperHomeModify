@@ -84,7 +84,7 @@ internal class WidgetLaunch(private val ui: Interactions) {
         val point = Offset(x, y)
         val item = ui.launcherState.workspace.items.firstOrNull {
             it.onDesktop && it.cell.screen == ui.activePage && (it.isWidget || it.isLargeIcon) &&
-                ui.bounds[it.id]?.contains(point) == true
+                ui.currentBounds(it.id)?.contains(point) == true
         } ?: return
         prepare(item)
     }

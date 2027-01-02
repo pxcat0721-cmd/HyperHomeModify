@@ -28,6 +28,7 @@ object Preference {
     const val EFFECT = "screen_transition"
     const val SCALE = "iconCurrentScale"
     const val RECENTS = "recents_layout_style"
+    const val LEGACY_WATERFALL = "legacy_vertical_waterfall"
     const val RECENTS_IOS_STYLE = "recents_ios_style"
     const val RECENTS_IOS_ICON_BLUR = "recents_ios_icon_blur"
     const val RECENTS_IOS_CARD_BLUR = "recents_ios_card_blur"
@@ -156,7 +157,8 @@ object Preference {
         LOCK to false, FILL to true, DOUBLE_TAP to false, ASSISTANT to true,
         DRAWER_CATEGORIES to true, SHOW_SUGGESTIONS to true, ADD_TO_HOME to true,
         COLOR_FILTER to false, COLOR_ANIMATION to false,
-        BADGES to true, AUTO_SEARCH to false, MEMORY to false, DOCK_ASSISTANT to true, DOCK_SEARCH to true,
+        BADGES to true, AUTO_SEARCH to false, MEMORY to false, LEGACY_WATERFALL to false,
+        DOCK_ASSISTANT to true, DOCK_SEARCH to true,
         DOCK_BAR to false,
         RECENTS_IOS_STYLE to false, RECENTS_IOS_ICON_BLUR to false, RECENTS_IOS_CARD_BLUR to false,
         RECENTS_CARD_BLUR to false, RECENTS_FLAT_SWIPE to false, RECENTS_FREE_SCROLL to false,
@@ -343,7 +345,7 @@ data class HomeState(
     val simple get() = mode == "elderlyMan"
     val locked get() = enabled(Preference.LOCK)
     val dockBar get() = enabled(Preference.DOCK_BAR)
-    val iosRecents get() = enabled(Preference.RECENTS_IOS_STYLE)
+    val iosRecents get() = get(Preference.RECENTS) == "stack" && enabled(Preference.RECENTS_IOS_STYLE)
     val dockBarHeight get() = floatSetting(Preference.DOCK_BAR_HEIGHT)
     val dockBarWidth get() = floatSetting(Preference.DOCK_BAR_WIDTH)
     val dockBarOffset get() = floatSetting(Preference.DOCK_BAR_OFFSET)
@@ -363,7 +365,7 @@ data class HomeState(
     }
 
     val recentsTune: RecentsTune get() {
-        if (enabled(Preference.RECENTS_IOS_STYLE)) {
+        if (iosRecents) {
             return RecentsTune(
                 iosStyle = true,
                 iosIconBlur = enabled(Preference.RECENTS_IOS_ICON_BLUR),

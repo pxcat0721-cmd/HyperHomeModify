@@ -1,5 +1,7 @@
 package com.miui.home.recents
 
+import com.miui.home.MotionScene
+
 import android.animation.ValueAnimator
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -16,6 +18,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import com.miui.home.HomeApplication
 import com.miui.home.model.Preference
 import com.miui.home.model.RecentsTune
@@ -50,9 +53,9 @@ internal class OverviewDrag(
     var prepareCards by mutableStateOf(false)
         private set
     var settling by mutableFloatStateOf(0f)
+    var gridOffset = Offset.Zero
+    var gridWindowMoving by mutableStateOf(false)
     var taskCount = initialTasks?.size ?: 0
-    var targetPage = 0
-        private set
 
     private var heldAt = -1L
     var held by mutableStateOf(false)
@@ -89,16 +92,16 @@ internal class OverviewDrag(
     }
 
     fun destination(layout: RecentLayout, screen: Rect, rtl: Boolean): RectF {
-        targetPage = layout.firstPage(fromHome, taskCount)
+        val targetPage = layout.firstPage(fromHome, taskCount)
         val page = layout.pageForIndex(targetPage, taskCount)
         val depth = layout.depth(0f, page, taskCount)
         val multiplier = layout.magnification(depth)
         val width = layout.cardWidth * multiplier
-        val height = layout.cardHeight * multiplier
+        val height = layout.previewHeight(0, taskCount) * multiplier
         val offset = layout.shift(0f, page, depth, taskCount)
         val x = when {
             layout.pad != null -> layout.pad.left(0)
-            layout.vertical -> layout.gap
+            layout.vertical -> layout.gridStart(taskCount)
             else -> (layout.width - width) / 2 + offset
         }
         val y = when {
@@ -119,7 +122,10 @@ internal class OverviewDrag(
 
 @Stable
 internal class OverviewMotion(private val app: HomeApplication) {
+    private var pullScene: AutoCloseable? = null
     internal var taskRevision by mutableIntStateOf(0)
+        private set
+    var entryGeneration by mutableIntStateOf(0)
         private set
 
     fun tasksChanged() { taskRevision++ }
@@ -144,8 +150,6 @@ internal class OverviewMotion(private val app: HomeApplication) {
         private set
     var sourceId: Int? = null
         private set
-    var initialPage = 0
-        private set
 
     private val iosRecents get() = !app.isLauncherTablet() && app.state.value?.iosRecents == true
 
@@ -156,6 +160,7 @@ internal class OverviewMotion(private val app: HomeApplication) {
         val ios = iosRecents
         val preview = drag ?: OverviewDrag(ios = ios).also {
             stopHomeAnimation()
+            pullScene = MotionScene.Gesture.start()
             app.transitions.gestures?.prepareOverview()
             drag = it
         }
@@ -227,6 +232,8 @@ internal class OverviewMotion(private val app: HomeApplication) {
     }
 
     private fun stopHomeAnimation() {
+        pullScene?.close()
+        pullScene = null
         if (pullFrame != 0L) Choreographer.getInstance().removeFrameCallback(animatePull)
         pullFrame = 0L
         pullMotion = null
@@ -246,6 +253,7 @@ internal class OverviewMotion(private val app: HomeApplication) {
     }
 
     fun show(source: OverviewDrag? = null) {
+        if (!inline) entryGeneration++
         deckHome = null
         val pull = drag?.takeIf { source == null && it.fromHome }
         val startPull = if (pull != null) homePull else 0f
@@ -256,7 +264,6 @@ internal class OverviewMotion(private val app: HomeApplication) {
         homeScale = startScale
         sourceId = source?.taskId
         rotation = source?.rotation
-        initialPage = source?.targetPage ?: 0
         exitingToHome = false
         inline = true
         app.overview.value = true
@@ -270,6 +277,7 @@ internal class OverviewMotion(private val app: HomeApplication) {
             }
             val duration = if (ios) .68f else .56f
             val animator = ValueAnimator.ofFloat(0f, duration)
+            pullScene = MotionScene.HomeToOverview.start()
             animator.duration = (duration * 1000f * (app.state.value?.durationScale ?: 1f)).toLong()
             animator.interpolator = LinearInterpolator()
             animator.addUpdateListener {
@@ -280,6 +288,8 @@ internal class OverviewMotion(private val app: HomeApplication) {
                 homeScale = startScale + (1f - startScale) * clamped
             }
             animator.doOnEnd {
+                pullScene?.close()
+                pullScene = null
                 homePull = 0f
                 homeScale = 1f
                 if (drag === pull) drag = null
@@ -307,7 +317,8 @@ internal class OverviewMotion(private val app: HomeApplication) {
 
     /** Drop the previous deck before Shell hands the window back to the application. */
     fun finishTaskLaunch(taskId: Int) {
-        if (inline && iosRecents && app.transitions.motion.openingTask == taskId) {
+        val opening = app.transitions.motion.openingTask
+        if (inline && (opening == null || opening == taskId)) {
             close(animateWallpaper = false)
         }
     }
@@ -319,7 +330,7 @@ internal class OverviewMotion(private val app: HomeApplication) {
         }
     }
 
-    fun destination(drag: OverviewDrag, screen: Rect): RectF {
+    fun destination(drag: OverviewDrag, screen: Rect, split: Boolean = false): RectF {
         val view = app.launcherWindow?.get()?.decorView
         val display = view?.display ?: app.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
         val resources = view?.resources ?: app.resources
@@ -336,7 +347,8 @@ internal class OverviewMotion(private val app: HomeApplication) {
         } else null
         val recentsStyle = if (pad == null && state?.iosRecents == true) IOS_DECK_STYLE else state?.get(Preference.RECENTS)
         val layout = RecentLayout(recentsStyle, width, height, unit,
-            app.navigationActions.options.value.buttons, pad, state?.recentsTune ?: RecentsTune.Default)
+            app.navigationActions.options.value.buttons, pad, state?.recentsTune ?: RecentsTune.Default,
+            legacyWaterfall = !split && state?.enabled(Preference.LEGACY_WATERFALL) == true)
         return drag.destination(layout, screen, resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
     }
 }

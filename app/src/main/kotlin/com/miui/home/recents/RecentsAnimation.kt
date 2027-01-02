@@ -1,10 +1,13 @@
 package com.miui.home.recents
 
+import com.miui.home.MotionScene
+
 import android.app.ActivityManager
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -18,12 +21,34 @@ import com.miui.home.launcher.WidgetSnapshot
 
 internal class LaunchSource(val bounds: Rect, val fromTask: Boolean, val widget: WidgetSnapshot? = null) {
     val requestedAt = SystemClock.uptimeMillis()
+    private var response: AutoCloseable? = null
+    private var timeout: android.os.Handler? = null
+
+    fun requested(main: android.os.Handler) {
+        response = MotionScene.LaunchResponse.start()
+        timeout = main
+        // An application can consume the launch without delivering a transition.
+        main.postDelayed({ received() }, this, 2000L)
+    }
+
+    fun received() {
+        timeout?.removeCallbacksAndMessages(this)
+        timeout = null
+        response?.close()
+        response = null
+    }
 }
 
 internal class AnimationTarget(private val remote: Parcelable) {
     private val type = remote.javaClass
     val leash = type.getField("leash").get(remote) as SurfaceControl
     val bounds = type.getField("screenSpaceBounds").get(remote) as Rect
+    val startBounds: Rect? get() = runCatching {
+        type.getField("startBounds").get(remote) as? Rect
+    }.getOrNull()?.takeUnless { it.isEmpty }
+        ?: runCatching {
+            type.getField("sourceContainerBounds").get(remote) as? Rect
+        }.getOrNull()?.takeUnless { it.isEmpty }
     val displayRotation: Int get() = runCatching {
         val config = type.getField("windowConfiguration").get(remote)
         config.javaClass.getMethod("getRotation").invoke(config) as Int
@@ -36,7 +61,8 @@ internal class AnimationTarget(private val remote: Parcelable) {
     val divider get() = windowType == 2034
     val element = runCatching { type.getField("isElement").getBoolean(remote) }.getOrDefault(false)
     val elementRadius = if (element) runCatching { type.getField("cornerRadius").getFloat(remote) }.getOrDefault(0f) else 0f
-    val component get() = task?.baseActivity ?: task?.topActivity
+    // During CLOSE transitions, TaskInfo may clear baseActivity/topActivity while keeping origActivity/baseIntent.
+    val component get() = task?.baseActivity ?: task?.topActivity ?: task?.origActivity ?: task?.baseIntent?.component
     val home get() = task?.baseIntent?.hasCategory(Intent.CATEGORY_HOME) == true
     val userId get() = runCatching { task!!.javaClass.getField("userId").getInt(task) }
         .getOrDefault(android.os.Process.myUid() / 100000)
@@ -54,7 +80,7 @@ internal abstract class RecentsAnimationRunner : Binder() {
 
     abstract fun started(controller: RecentsController, apps: List<AnimationTarget>, walls: List<AnimationTarget>)
     abstract fun appeared(targets: List<AnimationTarget>, mergeId: Int, launchToken: Long)
-    abstract fun cancelled()
+    abstract fun cancelled(toHome: Boolean? = null, consumed: Boolean = false)
     abstract fun navigationKey(key: Int)
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -73,7 +99,7 @@ internal abstract class RecentsAnimationRunner : Binder() {
                     main.post {
                         targets.forEach(AnimationTarget::release)
                         control.finish(false)
-                        cancelled()
+                        cancelled(toHome = false, consumed = false)
                     }
                 }
             }
@@ -106,11 +132,39 @@ internal abstract class RecentsAnimationRunner : Binder() {
                     main.post { navigationKey(key) }
                 }
             }
-            CANCEL, CONSUME, FINISH, CANCEL_WITH_HOME -> main.post { cancelled() }
+            CANCEL -> main.post { cancelled(toHome = false, consumed = false) }
+            CONSUME -> main.post { cancelled(toHome = false, consumed = true) }
+            FINISH -> main.post { cancelled(toHome = null, consumed = false) }
+            CANCEL_WITH_HOME -> {
+                val toHome = readCancelToHome(data)
+                main.post { cancelled(toHome = toHome, consumed = false) }
+            }
             else -> return false
         }
         return true
     }
+
+    private fun readCancelToHome(data: Parcel): Boolean = runCatching {
+        data.createIntArray()
+        val snapshots = data.createTypedArray(snapshotCreator)
+        try {
+            data.readBoolean()
+        } finally {
+            snapshots?.forEach { snapshot ->
+                try {
+                    if (Build.VERSION.SDK_INT >= 37) {
+                        val closed = runCatching {
+                            snapshot?.javaClass?.getMethod("closeBuffer")?.invoke(snapshot)
+                        }.isSuccess
+                        if (closed) return@forEach
+                    }
+                    val buffer = snapshot?.javaClass?.getMethod("getHardwareBuffer")?.invoke(snapshot)
+                    (buffer as? AutoCloseable)?.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }.getOrDefault(false)
 
     private fun readTargets(data: Parcel, owned: MutableList<AnimationTarget>): List<AnimationTarget> =
         data.createTypedArray(targetCreator).orEmpty().map { target -> AnimationTarget(target).also(owned::add) }
@@ -136,6 +190,10 @@ internal abstract class RecentsAnimationRunner : Binder() {
         val infoCreator by lazy {
             Class.forName("android.window.TransitionInfo").getField("CREATOR").get(null) as Parcelable.Creator<Parcelable>
         }
+        @Suppress("UNCHECKED_CAST")
+        val snapshotCreator by lazy {
+            Class.forName("android.window.TaskSnapshot").getField("CREATOR").get(null) as Parcelable.Creator<Parcelable>
+        }
     }
 }
 
@@ -156,7 +214,22 @@ internal object RecentsNavigation {
         }
     }
 
+    private val systemBars by lazy {
+        runCatching {
+            Class.forName("android.view.IWindowManager")
+                .getMethod("setRecentsAppBehindSystemBars", java.lang.Boolean.TYPE)
+        }.getOrNull()
+    }
+
+    fun setRecentsBehindSystemBars(behind: Boolean) {
+        runCatching { systemBars?.invoke(manager, behind) }
+            .onFailure { Log.w("HomeSwipe", "Cannot transfer system bar ownership", it) }
+    }
+
     fun update(runner: IBinder, state: Int) {
+        // ActionPerformer hands the bars to Home when the gesture commits.
+        // A re-grab or reversal returns control to the app before its first frame.
+        if (state != IDLE) setRecentsBehindSystemBars(state == CLOSE)
         val method = update ?: return
         val intercept = state != IDLE
         runCatching { method.invoke(manager, intercept, intercept, state, -1, runner) }
@@ -208,6 +281,11 @@ internal class GestureBar : Binder() {
         } finally {
             data.recycle()
         }
+    }
+
+    fun resetState() {
+        state = -1
+        queued.clear()
     }
 
     fun release() {
@@ -276,7 +354,7 @@ internal class RecentsController(private val control: IBinder) {
     }
 
     /** Shell rejects an outdated finish if a task appeared between the final frame and this call. */
-    fun finishAfterMerge(home: Boolean, mergeId: Int, result: (Boolean) -> Unit): Boolean {
+    fun finishAfterMerge(home: Boolean, mergeId: Int, result: (Boolean, Int) -> Unit): Boolean {
         if (Build.VERSION.SDK_INT < 37) return false
         val receiver = object : Binder() {
             private val descriptor = "com.android.internal.os.IResultReceiver"
@@ -287,7 +365,10 @@ internal class RecentsController(private val control: IBinder) {
                 if (code != FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags)
                 data.enforceInterface(descriptor)
                 val accepted = data.readInt() == 0
-                Handler(Looper.getMainLooper()).post { result(accepted) }
+                val currentMergeId = if (!accepted && data.dataAvail() > 0) {
+                    runCatching { data.readTypedObject(Bundle.CREATOR)?.getInt("merged_info_id", -1) }.getOrNull() ?: -1
+                } else -1
+                Handler(Looper.getMainLooper()).post { result(accepted, currentMergeId) }
                 return true
             }
         }

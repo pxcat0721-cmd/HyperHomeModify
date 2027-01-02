@@ -152,6 +152,16 @@ class SystemUiConnection(private val app: HomeApplication) {
         }
     }
 
+    internal fun beginIslandOpen(pkg: String, userId: Int, bounds: Rect): StatusTarget {
+        active?.let(::finishReturn)
+        val target = StatusTarget(pkg, userId, true, Rect(bounds)).apply { reopening = true }
+        active = target
+        app.scope.launch(io) {
+            callMiui(65) { writeString(target.packageName); writeInt(target.userId) }
+        }
+        return target
+    }
+
     internal fun interruptIslandClose() {
         app.mainExecutor.execute { active?.exchange?.yieldToSystemUi() }
     }

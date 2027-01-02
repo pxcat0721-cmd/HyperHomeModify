@@ -1,6 +1,8 @@
 package com.miui.home.recents
 
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import com.miui.home.model.AnimationCurveConfig
 import com.miui.home.model.RecentsTune
 import kotlin.math.PI
@@ -69,8 +71,62 @@ internal fun backPull(distanceDp: Float): Float {
     return .8f + friction((amount - .8f) / 2f)
 }
 
-internal fun shouldCommitBack(distance: Float, density: Float, timeMillis: Long): Boolean =
-    distance > 55f * density || distance >= 20f && distance / timeMillis.coerceAtLeast(1L) > 2f
+/** GestureStubViewWindow measures the signed horizontal travel in the last 80 ms. */
+internal class BackMotionHistory {
+    private val windowMs = 80
+    private val times = LongArray(windowMs + 1)
+    private val heights = FloatArray(times.size)
+    private val offsets = FloatArray(times.size)
+    private var first = 0
+    private var last = 0
+
+    fun reset(time: Long, y: Float = 0f) {
+        first = 0
+        last = 0
+        times[0] = time
+        heights[0] = y
+        offsets[0] = 0f
+    }
+
+    fun add(time: Long, inward: Float, y: Float = 0f) {
+        if (time < times[last]) return
+        if (time > times[last]) {
+            while (first != last && time - times[first] > windowMs) first = (first + 1) % times.size
+            if (time - times[last] > windowMs) first = last
+            else last = (last + 1) % times.size
+        }
+        times[last] = time
+        heights[last] = y
+        offsets[last] = inward
+    }
+
+    fun velocity(): Float? = if (first == last) null else
+        (offsets[last] - offsets[first]) / (times[last] - times[first])
+
+    // Once the sidebar has separated, stock uses the two-axis speed to
+    // distinguish a final kick from a stationary sidebar release.
+    fun sidebarRelease(distance: Float, density: Float, split: Boolean): BackRelease {
+        val vx = velocity()
+        if (vx != null) {
+            val vy = (heights[last] - heights[first]) / (times[last] - times[first])
+            if (kotlin.math.hypot(vx, vy) >= 1f) {
+                if (vx > 0f && distance > 55f * density) return BackRelease.BACK
+                if (vx <= 0f) return if (distance < 78f * density) BackRelease.CANCEL else BackRelease.SIDEBAR
+            }
+        }
+        if (split) return BackRelease.SIDEBAR
+        return if (distance > 55f * density) BackRelease.BACK else BackRelease.CANCEL
+    }
+}
+
+internal enum class BackRelease { BACK, CANCEL, SIDEBAR }
+
+internal fun shouldCommitBack(distance: Float, density: Float, timeMillis: Long, velocity: Float? = null): Boolean {
+    val crossed = distance > 55f * density
+    val finish = crossed || distance >= 20f && distance / timeMillis.coerceAtLeast(1L) > 2f
+    if (!finish || velocity == null) return finish
+    return if (abs(velocity) >= 1f) velocity > 0f else crossed
+}
 
 // MiuiBackGestureHook dispatches explicit shell progress against the full
 // display width, even when the system tracker uses a nonlinear threshold.
@@ -284,7 +340,11 @@ internal class WallpaperSpring {
     private val returning = SpringMotion(1.05, .70)
     private val opening = SpringMotion(1.05, .60)
     private val dragging = SpringMotion(.95, .30)
-    private val zoom = SpringValue(1f)
+    private var zoom = SpringValue(1f)
+
+    fun reset(position: Float = 1f) {
+        zoom = SpringValue(position)
+    }
     val position get() = zoom.position
     val velocity get() = zoom.velocity
     val settled get() = zoom.settled
@@ -341,9 +401,11 @@ internal class TransitionMotion(
     private val island: Boolean = false,
     private val ios: Boolean = false,
     fromTask: Boolean = false,
+    cardReturn: Boolean = false,
     curve: AnimationCurveConfig = AnimationCurveConfig.Default,
 ) {
     private val deckLaunch = ios && opening && fromTask && !overview && !island
+    private val gestureReturn = ios && opening && cardReturn && !overview && !island
     private val useCustomCurve = !ios && !overview && curve.hasCustomCurve
     private val y = relativeY.toDouble().coerceIn(0.0, 1.0)
     private val response = .45 + .05 * y
@@ -351,7 +413,7 @@ internal class TransitionMotion(
     private fun ratio(percent: Int) = (percent / 100.0).coerceIn(.1, 3.0)
     private val curveRate = curve.openCloseRateFactor.toDouble().coerceIn(.2, 2.5)
     private val center = if (ios) when {
-        deckLaunch -> SpringMotion(IOS_CRITICALLY_DAMPED_DAMPING, IOS_CRITICALLY_DAMPED_RESPONSE)
+        deckLaunch || gestureReturn -> SpringMotion(IOS_CRITICALLY_DAMPED_DAMPING, IOS_CRITICALLY_DAMPED_RESPONSE)
         overview -> SpringMotion(IOS_OVERVIEW_DAMPING, IOS_OVERVIEW_RESPONSE)
         opening -> SpringMotion(1.0, .24)
         else -> SpringMotion(iosClosePositionDamping(y), iosClosePositionResponse(y))
@@ -402,7 +464,7 @@ internal class TransitionMotion(
     } else SpringMotion(.95, if (opening) .30 else .45)
     private val rotation get() = if (opening) openRotation else closeRotation
     private val baseDuration = when {
-        deckLaunch -> .56f
+        deckLaunch || gestureReturn -> .56f
         overview -> if (ios) .78f else .79f
         opening -> if (ios) .48f else .55f
         island -> .82f
@@ -567,6 +629,7 @@ internal class RecentLayout(
     style: String?, val width: Float, val height: Float, val unit: Float, buttons: Boolean = false,
     val pad: PadTaskGrid? = null,
     val tune: RecentsTune = RecentsTune.Default,
+    legacyWaterfall: Boolean = false,
 ) {
     val iosDeck = pad == null && style == IOS_DECK_STYLE
     val stack = pad == null && (style == "stack" || iosDeck)
@@ -595,6 +658,27 @@ internal class RecentLayout(
     val cardWidth = width * scale
     val cardHeight = height * scale
 
+    // MIUI 10 TaskStackLayoutAlgorithm.computeTaskRect keeps the header intact
+    // and removes the bottom 27% of the first portrait snapshot only.
+    private val firstCrop = if (legacyWaterfall && vertical && height > width) {
+        cardHeight - (cardHeight * WATERFALL_HEIGHT_RATIO).toInt()
+    } else 0f
+
+    fun waterfallInset(count: Int) = if (count > 1) firstCrop else 0f
+
+    fun previewHeight(index: Int, count: Int) =
+        if (index == 0) cardHeight - waterfallInset(count) else cardHeight
+
+    fun laneInset(index: Int, count: Int) =
+        if (index >= columns && index % columns != 0) waterfallInset(count) else 0f
+
+    fun verticalCenterY(index: Int, count: Int): Float {
+        val row = index / columns
+        val advance = if (row > 0) waterfallInset(count) - laneInset(index, count) else 0f
+        return top(count) + row * (cardHeight + header + rowGap) - advance +
+            (previewHeight(index, count) + header) / 2f
+    }
+
     // _resolveCardGap and calcuCardOffsetY are evaluated in the unscaled
     // task list. After the group's scale the gap is 12 launcher dp per slot.
     fun dragGap(slot: Int) = 12f * unit * slot
@@ -606,6 +690,7 @@ internal class RecentLayout(
     }
 
     val gap = (width - columns * cardWidth) / (columns + 1)
+    fun gridStart(count: Int) = if (count == 1) (width - cardWidth) / 2f else gap
     val rowGap = if (wide || landscape) header * .6f else header
     fun bottom(count: Int): Float {
         if (count <= columns) return 0f
@@ -685,11 +770,38 @@ internal class RecentLayout(
         return pageForIndex(next, count - 1)
     }
 
-    fun interpolatedDeckShift(rank: Float, page: Float, delta: Float, count: Int): Float {
-        fun position(index: Float) = shift(index, page, depth(index, page, count), count)
-        val lower = floor(rank + delta)
-        val from = position(lower)
-        return from + (position(lower + 1f) - from) * (rank + delta - lower)
+    fun pageAfterDeckRemoval(page: Float, previous: List<Int>, current: List<Int>): Float {
+        if (current.size <= 1) return 0f
+        val focus = (page - pageBias).roundToInt().coerceIn(previous.indices)
+        val retained = current.indexOf(previous[focus])
+        val next = if (retained >= 0) retained else previous.take(focus).count { it in current }
+        return pageForIndex(next.coerceAtMost(current.lastIndex), current.size)
+    }
+
+    data class DeckPlacement(val shift: Float, val depth: Float)
+
+    // SBSwipeToKillSwitcherModifier interpolates projected frames. An interior
+    // page has a bias that disappears at the edge, so ranks alone cannot
+    // reproduce the destination frame.
+    fun deckPlacement(index: Int, page: Float, ids: List<Int>, lifts: Map<Int, Float>): DeckPlacement {
+        val rank = index.toFloat()
+        val startDepth = depth(rank, page, ids.size)
+        val start = shift(rank, page, startDepth, ids.size)
+        var position = start
+        var currentDepth = startDepth
+        lifts.forEach { (id, fraction) ->
+            val removed = ids.indexOf(id)
+            if (removed >= 0 && removed != index) {
+                val nextPage = pageAfterDeckRemoval(page, removed, ids.size)
+                val nextRank = if (removed < index) rank - 1f else rank
+                val count = ids.size - 1
+                val endDepth = depth(nextRank, nextPage, count)
+                val end = shift(nextRank, nextPage, endDepth, count)
+                position += (end - start) * fraction
+                currentDepth += (endDepth - startDepth) * fraction
+            }
+        }
+        return DeckPlacement(position, currentDepth)
     }
 
     fun top(count: Int): Float {
@@ -791,8 +903,14 @@ internal class RecentLayout(
         return (exp(depth * perspective) - baseline) * width * magnification(depth)
     }
 
-    private fun deckHalfExtent(scale: Float) =
-        (cardWidth * .5f + 2.8f * IOS_DECK_SHADOW_RADIUS_DP * unit) * scale
+    private fun deckHalfExtent(scale: Float): Float {
+        val shadow = when {
+            iosDeck -> 2.8f * IOS_DECK_SHADOW_RADIUS_DP
+            stack -> 18f
+            else -> 0f
+        }
+        return (cardWidth * .5f + shadow * unit) * scale
+    }
 
     /** SBDeckSwitcherModifier tests the scaled frame plus the shadow before the Home offset. */
     fun deckCardVisible(shift: Float, scale: Float, opacity: Float): Boolean =
@@ -813,6 +931,7 @@ internal class RecentLayout(
     }
 
     companion object {
+        const val WATERFALL_HEIGHT_RATIO = .73f
         const val FILL_DAMPING = .85f
         const val FILL_STIFFNESS = 246.74f // (2 * PI / 0.40)^2
         const val VERTICAL_ENTER_DAMPING = .86f
@@ -859,17 +978,23 @@ internal class RecentFling(
  * and coordinate by the same display density.
  */
 internal class GestureTail {
+    // Match GestureTouchEventTracker's quadratic fit over the last 100 ms
+    // of MOVE samples. A stationary UP is not another movement sample.
+    private val tracker = VelocityTracker()
+    fun velocity() = tracker.calculateVelocity()
+
     private var pivotX = 0f
     private var pivotY = 0f
     private var x = 0f
     private var y = 0f
-    private var response = 0f
     var nextSample = 0L
         private set
     // Internally Y grows upward. checkAxisGap uses positive screen Y.
     val verticalGap get() = y - pivotY
+    val pullingDown get() = verticalGap > GAP
 
     fun reset(time: Long) {
+        tracker.resetTracking()
         pivotX = 0f
         pivotY = 0f
         x = 0f
@@ -877,8 +1002,9 @@ internal class GestureTail {
         nextSample = time + 16L
     }
 
-    fun move(time: Long, dx: Float, screenY: Float, height: Int) {
-        advance(time - 1)
+    fun move(time: Long, dx: Float, screenY: Float, height: Int, follow: Boolean = true) {
+        if (follow) advance(time - 1)
+        tracker.addPosition(time, Offset(dx, screenY))
         updatePivot(dx, screenY, height)
     }
 
@@ -886,7 +1012,6 @@ internal class GestureTail {
         pivotX = dx * .5f
         val remaining = (screenY / height.coerceAtLeast(1)).coerceIn(0f, 1f)
         pivotY = 444f * (1f - remaining * remaining * remaining)
-        response = 3f * 444f * remaining * remaining / height.coerceAtLeast(1)
     }
 
     fun advance(time: Long) {
@@ -905,34 +1030,14 @@ internal class GestureTail {
 
     /** _actionUpHomeHold uses the signed pivot-to-tail gap for a downward
      * flick. A short reversal can have a high velocity and still be normal. */
-    fun releaseHomeHold(distance: Float, safeArea: Float, upSpeed: Float, sideSpeed: Float, tablet: Boolean): Boolean {
-        if (distance < safeArea || verticalGap > GAP) return false
+    fun releaseToOverview(distance: Float, safeArea: Float, upSpeed: Float, sideSpeed: Float, tablet: Boolean): Boolean {
+        if (distance < safeArea || pullingDown) return false
         val fastUp = verticalGap < -GAP && upSpeed > abs(sideSpeed) * (if (tablet) .3f else .8f) &&
             upSpeed * upSpeed + sideSpeed * sideSpeed > 500f * 500f
         return !fastUp
     }
 
-    // With batched input a timer can run ahead of the next MOVE. At a
-    // steady speed the follower trails the cubic pivot by three samples.
-    fun trackingFast(speed: Float) = speed * response * 3f * 16f >= GAP
-
     private companion object {
         const val GAP = 25f
     }
-}
-
-internal fun entersOverview(distanceDp: Float, velocityDpPerSecond: Float, elapsedMs: Long, paused: Boolean,
-    fromHome: Boolean = false): Boolean {
-    if (distanceDp < 56f || velocityDpPerSecond < -360f) return false
-    if (paused) return true
-    if (distanceDp < 80f || elapsedMs < (if (fromHome) 240 else 115)) return false
-    // Batched receivers occasionally get UP without a recent velocity sample.
-    // A fast flick must not turn into a hold when that estimate falls to zero.
-    val averageSpeed = distanceDp * 1000f / elapsedMs
-    if (elapsedMs < 300 && averageSpeed > 650f) return false
-    val speed = when {
-        velocityDpPerSecond <= 1f || velocityDpPerSecond > averageSpeed * 2f -> averageSpeed
-        else -> velocityDpPerSecond * .65f + averageSpeed * .35f
-    }
-    return speed <= 500f || elapsedMs >= 560
 }

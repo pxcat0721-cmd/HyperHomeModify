@@ -5,21 +5,31 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Rect
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import com.miui.home.R
 import com.miui.sidebar.ISidebarAnimCallback
 import com.miui.sidebar.ISidebarOverlay
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 /** Security Center supplies the sidebar window and the active-app eligibility policy. */
 internal class SidebarOverlay(private val service: Service) : ServiceConnection {
+    private val main = Handler(Looper.getMainLooper())
     private var remote: ISidebarOverlay? = null
     private var bound = false
     @Volatile private var visible = false
+    private val pendingOpen = AtomicReference<(() -> Unit)?>(null)
     private val callback = object : ISidebarAnimCallback.Stub() {
         override fun onAnimStarted(animation: Int) {
             visible = animation == 0
+            if (animation == 0) {
+                val notify = pendingOpen.getAndSet(null) ?: return
+                main.post(notify)
+            }
         }
     }
 
@@ -28,6 +38,7 @@ internal class SidebarOverlay(private val service: Service) : ServiceConnection 
         if (!enabled) {
             remote = null
             visible = false
+            pendingOpen.set(null)
             service.unbindService(this)
             bound = false
             return
@@ -51,6 +62,7 @@ internal class SidebarOverlay(private val service: Service) : ServiceConnection 
     override fun onServiceDisconnected(name: ComponentName) {
         remote = null
         visible = false
+        pendingOpen.set(null)
     }
 
     override fun onBindingDied(name: ComponentName) {
@@ -59,18 +71,39 @@ internal class SidebarOverlay(private val service: Service) : ServiceConnection 
         connect(true)
     }
 
-    fun show(right: Boolean, centerY: Float, displayWidth: Int, displayHeight: Int): Boolean {
+    fun canShow(): Boolean {
+        val overlay = remote ?: return false
+        return runCatching { !overlay.isSidebarShowing && overlay.canShowSidebar() }.getOrDefault(false)
+    }
+
+    fun show(
+        right: Boolean,
+        centerY: Float,
+        displayWidth: Int,
+        displayHeight: Int,
+        anchor: Rect? = null,
+        radiusPx: Int? = null,
+        onAnimStarted: (() -> Unit)? = null,
+    ): Boolean {
         val overlay = remote ?: return false
         return runCatching {
             if (overlay.isSidebarShowing || !overlay.canShowSidebar()) return false
             val density = service.resources.displayMetrics.density
-            val width = (28 * density).roundToInt()
-            val height = (48 * density).roundToInt()
-            val top = (centerY.roundToInt() - height / 2).coerceIn(0, (displayHeight - height).coerceAtLeast(0))
-            overlay.showSidebar(if (right) displayWidth - width else 0, top, width, height, width / 2)
+            val width = (anchor?.width() ?: (24f * density).roundToInt()).coerceAtLeast(1)
+            val height = (anchor?.height() ?: (53f * density).roundToInt()).coerceAtLeast(1)
+            val maxLeft = (displayWidth - width).coerceAtLeast(0)
+            val maxTop = (displayHeight - height).coerceAtLeast(0)
+            val left = (anchor?.left ?: if (right) displayWidth - width else 0).coerceIn(0, maxLeft)
+            val top = (anchor?.top ?: (centerY.roundToInt() - height / 2)).coerceIn(0, maxTop)
+            val radius = (radiusPx ?: (8f * density).roundToInt()).coerceIn(0, minOf(width, height) / 2)
+            pendingOpen.set(onAnimStarted)
+            overlay.showSidebar(left, top, width, height, radius)
             visible = true
             true
-        }.onFailure { Log.w(TAG, "Cannot display sidebar", it) }.getOrDefault(false)
+        }.onFailure {
+            pendingOpen.set(null)
+            Log.w(TAG, "Cannot display sidebar", it)
+        }.getOrDefault(false)
     }
 
     fun hide(back: Boolean): Boolean {

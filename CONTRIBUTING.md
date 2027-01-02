@@ -77,4 +77,6 @@ git config --local commit.template .gitmessage
 
 复用现有测试，重点覆盖会退化的行为。报告实际运行的变体、设备类型、结果和未覆盖的场景。分享日志与录屏前移除账号、通知、设备标识和私人内容。原厂 APK、反编译产物、个人数据库与签名材料保留在仓库外。
 
+涉及动画、布局、渲染或功耗的改动，可在同一台 Root 真机上用 `systemBenchmark` 对照两个提交。先核对实际动画后端、输入次数和有效帧，再比较耗时与资源占用。PR 附上场景编号、协议版本和结果摘要即可。手机入口、命令行与报告字段见[桌面性能基准](tools/benchmark/README.md)。
+
 代码边界和 Glasmio 接入示例见 [AGENTS.md](AGENTS.md)。构建与签名配置见 [README](README.md)。

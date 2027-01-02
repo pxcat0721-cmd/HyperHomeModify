@@ -38,7 +38,26 @@ private const val TAG = "HomeThemes"
 private const val AUTH_INTERVAL = 12 * 60 * 60 * 1000L
 private const val LAST_CHECK = "key_last_maml_auth_check_time"
 private const val INTERVAL = "authority_interval"
-private val PROVIDER = Uri.parse("content://com.android.thememanager.theme_provider")
+private const val REMOVE_RESULTS = "authority_result_for_remove"
+private val DEFAULT_REMOVE_RESULTS = setOf("DRM_ERROR_ASSET_NOT_MATCH")
+private const val PROVIDER = "content://com.android.thememanager.theme_provider"
+
+/** Match stock MaMlAuthManager: paid widgets strictly require DRM_SUCCESS;
+ * free widgets only reject fatal asset mismatches (DRM_ERROR_ASSET_NOT_MATCH
+ * by default) and do not block on non-fatal VAID/rights-object mismatches.
+ */
+internal fun acceptDrmResult(
+    paid: Boolean,
+    hasRights: Boolean,
+    supportsRights: Boolean,
+    result: String?,
+    removeResults: Set<String> = DEFAULT_REMOVE_RESULTS,
+): Boolean {
+    if (!hasRights || !supportsRights) return !paid
+    if (result == "DRM_SUCCESS") return true
+    if (paid) return false
+    return result !in removeResults
+}
 
 internal data class WidgetRetry(val attempt: Int, val next: Long?, val authorization: Boolean) {
     companion object {
@@ -70,19 +89,29 @@ internal class ThemeStore(private val app: HomeApplication) {
                 .metaData?.getBoolean("supportPaidWidget") == true
         }.getOrDefault(false)
     }
+    @Volatile
+    private var removeResults: Set<String> = DEFAULT_REMOVE_RESULTS
     private val drm by lazy {
         runCatching {
             Class.forName("miui.drm.DrmManager").getMethod("isLegal", Context::class.java, File::class.java, File::class.java)
         }.getOrNull()
     }
+    private val drmResults by lazy {
+        runCatching {
+            @Suppress("UNCHECKED_CAST")
+            (Class.forName("miui.drm.DrmManager\$DrmResult").enumConstants as? Array<Enum<*>>)
+                ?.associate { it.ordinal to it.name }
+        }.getOrNull().orEmpty()
+    }
+
+    private val providerUri by lazy { Uri.parse(PROVIDER) }
 
     private fun provider(method: String, args: Bundle): Bundle? = runCatching {
-        app.contentResolver.call(PROVIDER, method, null, args)
+        app.contentResolver.call(providerUri, method, null, args)
     }.onFailure { Log.w(TAG, "$method unavailable: ${it.javaClass.simpleName}") }.getOrNull()
 
-    private val Intent.requiresRights get() =
-        getLongExtra("mamlPriceCent", 0L) > 0L || getIntExtra("mamlFlag", 0) and 1 == 1 ||
-            getBooleanExtra("open_home.requiresRights", false)
+    private val Intent.isPaid get() = getLongExtra("mamlPriceCent", 0L) > 0L
+    private val Intent.supportsAuth get() = getIntExtra("mamlFlag", 0) and 1 == 1
 
     private fun productLock(product: String) = transfers[product.hashCode() and transfers.lastIndex]
 
@@ -104,12 +133,16 @@ internal class ThemeStore(private val app: HomeApplication) {
                     .distinctBy { Triple(it.profile, it.themeProduct, it.parsedIntent()?.getIntExtra("mamlVer", 0)) }
                 if (eligible.isEmpty()) return@launch
                 val config = runCatching { overlay?.call("authority_config", null, null) }.getOrNull()
+                config?.getIntArray(REMOVE_RESULTS)?.let { codes ->
+                    val mapped = buildSet { for (code in codes) drmResults[code]?.let(::add) }
+                    if (mapped.isNotEmpty() || codes.isEmpty()) removeResults = mapped
+                }
                 @Suppress("DEPRECATION")
                 val next = (config?.get(INTERVAL) as? Number)?.toLong()?.takeIf { it > 0L }
                     ?: if (config == null) interval else 6 * 60 * 60 * 1000L
                 for (item in eligible) {
                     val intent = item.parsedIntent() ?: continue
-                    if (intent.getIntExtra("status", 0) != 1 && !intent.requiresRights) continue
+                    if (intent.getIntExtra("status", 0) != 1 && !intent.isPaid && !intent.supportsAuth) continue
                     val product = item.themeProduct ?: continue
                     val changed = productLock(product).withLock {
                         val file = item.installedTheme(app, intent) ?: return@withLock renew(item, intent, product)
@@ -131,10 +164,11 @@ internal class ThemeStore(private val app: HomeApplication) {
     }
 
     fun authorized(archive: File, intent: Intent, recheck: Boolean = false): Boolean {
-        val paid = intent.requiresRights
+        val paid = intent.isPaid
         val rights = File(archive.parentFile, archive.nameWithoutExtension + ".right")
-        if (!rights.isFile) return !paid
-        if (!supportsRights) return !paid
+        if (!rights.isFile || !supportsRights) {
+            return acceptDrmResult(paid, rights.isFile, supportsRights, result = null, removeResults = removeResults)
+        }
         val now = SystemClock.elapsedRealtime()
         val contentStamp = archive.lastModified()
         val rightsStamp = rights.lastModified()
@@ -146,7 +180,7 @@ internal class ThemeStore(private val app: HomeApplication) {
         val result = runCatching { (drm?.invoke(null, app, archive, rights) as? Enum<*>)?.name }
             .onFailure { Log.w(TAG, "Theme validation unavailable: ${it.javaClass.simpleName}") }.getOrNull()
         if (BuildConfig.DEBUG) Log.d(TAG, "Platform validation: ${result ?: "unavailable"}")
-        val accepted = result == "DRM_SUCCESS"
+        val accepted = acceptDrmResult(paid, hasRights = true, supportsRights = true, result = result, removeResults = removeResults)
         checked.put(archive.path, Check(contentStamp, rightsStamp, now, accepted))
         return accepted
     }
@@ -213,7 +247,7 @@ internal class ThemeStore(private val app: HomeApplication) {
     }
 
     private fun renew(item: Item, intent: Intent, product: String): Boolean {
-        val runtime = app.maml ?: return false
+        val runtime = app.mamlRuntime.value ?: return false
         val target = requireNotNull(cached(item, intent, product).parentFile)
         val pending = File(target.parentFile, "renew-${UUID.randomUUID()}")
         try {
@@ -237,8 +271,8 @@ internal class ThemeStore(private val app: HomeApplication) {
             )
             if (BuildConfig.DEBUG) Log.d(TAG, "License refresh result: $result")
             if (result == 0) checked.remove(copy.path)
-            return result == 0 && File(pending, "$product.right").isFile && authorized(copy, intent) &&
-                publish(pending, target)
+            return result == 0 && (!intent.isPaid || File(pending, "$product.right").isFile) &&
+                authorized(copy, intent) && publish(pending, target)
         } catch (error: Exception) {
             Log.w(TAG, "Theme store renewal unavailable: ${error.javaClass.simpleName}")
             return false
@@ -252,7 +286,7 @@ internal class ThemeStore(private val app: HomeApplication) {
         val contents = query("queryMamlInfo", product, version)
         if (contents.isEmpty()) return false
         val rights = if (supportsRights) query("queryMamlRight", product) else emptyList()
-        if (intent.requiresRights && rights.isEmpty()) return false
+        if (intent.isPaid && rights.isEmpty()) return false
         val target = requireNotNull(cached(item, intent, product).parentFile)
         var denied = false
         for ((index, uri) in contents.withIndex()) {
@@ -275,7 +309,7 @@ internal class ThemeStore(private val app: HomeApplication) {
     private suspend fun download(item: Item, intent: Intent, product: String): Boolean {
         val url = marketThemeUrl(intent.getStringExtra("open_home.downloadUrl") ?: intent.getStringExtra("mamlUri"))
             ?: return false
-        val paid = intent.requiresRights
+        val paid = intent.isPaid
         if (paid && !supportsRights) return false
         val version = intent.getIntExtra("mamlVer", 0)
         val updates = Channel<Int>(Channel.BUFFERED)

@@ -63,6 +63,11 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
+        create("benchmark") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            proguardFiles("benchmark.pro")
+        }
     }
 
     if (signingStore != null) {
@@ -85,6 +90,7 @@ android {
             keyPassword = providers.environmentVariable("OPENMIUIHOME_KEY_PASSWORD").orElse(password).get()
         }
         buildTypes.named("release") { signingConfig = projectKey }
+        buildTypes.named("benchmark") { signingConfig = projectKey }
         buildTypes.named("debug") { signingConfig = projectKey }
     }
 
@@ -100,7 +106,34 @@ android {
     }
 }
 
+abstract class FixtureAssets : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val apks: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun bundle() {
+        val dir = output.dir("fixtures").get().asFile.apply { mkdirs() }
+        val packages = apks.asFileTree.matching { include("**/*.apk") }.files
+        check(packages.size == 4)
+        for (apk in packages) apk.copyTo(dir.resolve(apk.name), overwrite = true)
+    }
+}
+
+val benchmarkFixtures = configurations.create("benchmarkFixtures")
+val fixtureAssets = tasks.register<FixtureAssets>("bundleBenchmarkFixtures") {
+    apks.from(benchmarkFixtures)
+}
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("benchmark")) {
+    if (it.flavorName != "system") it.enable = false
+}
 androidComponents.onVariants { variant ->
+    if (variant.buildType == "benchmark") {
+        variant.sources.assets?.addGeneratedSourceDirectory(fixtureAssets, FixtureAssets::output)
+    }
     val assets = tasks.register<LicenseAssets>("bundle${variant.name.replaceFirstChar { it.uppercase() }}License") {
         license.set(rootProject.layout.projectDirectory.file("LICENSE"))
     }
@@ -108,6 +141,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    add(benchmarkFixtures.name, project(mapOf("path" to ":fixtures", "configuration" to "fixtureApks")))
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

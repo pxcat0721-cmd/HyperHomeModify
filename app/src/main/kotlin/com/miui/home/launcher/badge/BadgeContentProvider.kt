@@ -66,13 +66,16 @@ class BadgeStore(private val app: HomeApplication) {
         }.getOrDefault(false)
     }
     @Volatile private var providers = emptySet<String>()
+    // Cloud policy and the initial SystemUI query are independent of the
+    // workspace. Keep policy refreshes ordered on their own IO dispatcher.
+    private val policyUpdates = Dispatchers.IO.limitedParallelism(1)
     private val cloud = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) { app.scope.launch { loadProviders() } }
+        override fun onChange(selfChange: Boolean) { app.scope.launch(policyUpdates) { loadProviders() } }
     }
 
     fun start() {
         if (BuildConfig.FLAVOR != "system") return
-        app.scope.launch {
+        app.scope.launch(policyUpdates) {
             loadProviders()
             requestBadges()
         }

@@ -68,16 +68,19 @@ private val hapticLabelIds = mapOf(
 )
 
 internal fun LazyListScope.recentsEnhancementSettings(state: HomeState, singleLineMargin: PaddingValues) {
+    val stackStyle = state.get(Preference.RECENTS) == "stack"
     val iosStyle = state.iosRecents
     settingsCard(R.string.recents_enhancements) {
         val home = LocalContext.current.home
         val view = LocalView.current
-        SwitchPreference(
-            title = stringResource(R.string.recents_ios_style),
-            summary = stringResource(R.string.recents_ios_style_summary),
-            checked = iosStyle,
-            onCheckedChange = { home.set(Preference.RECENTS_IOS_STYLE, it.toString()) },
-        )
+        if (stackStyle) {
+            SwitchPreference(
+                title = stringResource(R.string.recents_ios_style),
+                summary = stringResource(R.string.recents_ios_style_summary),
+                checked = iosStyle,
+                onCheckedChange = { home.set(Preference.RECENTS_IOS_STYLE, it.toString()) },
+            )
+        }
         if (iosStyle) {
             SwitchPreference(
                 title = stringResource(R.string.recents_ios_icon_blur),

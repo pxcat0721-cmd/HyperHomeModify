@@ -3,9 +3,11 @@ package com.miui.home.ui
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.animateRectAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -18,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -53,6 +56,8 @@ import com.miui.home.model.*
 import com.miui.home.widget.*
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Ai
@@ -79,7 +84,7 @@ fun HomePage(
     val items = remember(space.items, page, state.hidden, catalog) {
         val hidden = catalog.hidden(state)
         space.items.filter {
-            it.onDesktop && !it.isWidgetPlaceholder && it.cell.screen == page && catalog.isVisible(it, hidden)
+            it.onDesktop && it.cell.screen == page && catalog.isItemVisible(state, it, hidden)
         }
     }
     if (state.simple && page == space.quickCallPage) QuickCallActions(ui, space, metrics)
@@ -87,17 +92,27 @@ fun HomePage(
     val badges by ui.home.badges.collectAsStateWithLifecycle()
     val downloads by ui.home.downloads.collectAsStateWithLifecycle()
     val badgeEnabled = state.enabled(Preference.BADGES)
+    val activeDisplacement = ui.activeDisplacement(space)
     for (item in items) key(item.id) {
         val showTitle = metrics.showLabel(item)
-        val slot = ui.displacement[item.id]?.let { item.copy(cell = it) } ?: item
+        val dragHidden = ui.isDragHidden(item.id)
+        val slot = activeDisplacement[item.id]?.let { item.copy(cell = it) } ?: item
         val destination = metrics.desktopBounds(slot, showTitle)
         val resize = ui.resizing?.takeIf { it.source.id == item.id }
         val rect = if (ui.activity.pickingGrid) {
             destination
         } else if (ui.editing && (item.isFolder || item.isWidget)) {
-            animateRectAsState(destination, spring(.85f, 510f), label = "Item bounds").value
+            animateRectAsState(
+                destination,
+                if (dragHidden) snap() else spring(.85f, 510f),
+                label = "Item bounds",
+            ).value
         } else {
-            val coordinates by animateOffsetAsState(destination.topLeft, spring(.85f, 510f), label = "Icon placement")
+            val coordinates by animateOffsetAsState(
+                destination.topLeft,
+                if (dragHidden) snap() else spring(.85f, 510f),
+                label = "Icon placement",
+            )
             Rect(coordinates, destination.size)
         }
         val merging = ui.mergeTarget == item.id
@@ -123,9 +138,9 @@ fun HomePage(
             if (showTitle) remember(front, widgets.revision) { widgets.title(front) }
             else itemTitle(front, entry)
         } else itemTitle(front, entry)
-        val dragging = ui.draggingId
-        val faded = ui.stackPanel?.id == item.id || dragging == item.id || ui.menuAnchor?.id == item.id || expandedFolder == item.id ||
-            dragging != null && dragging in ui.selected && item.id in ui.selected
+        val expanded = expandedFolder == item.id
+        val hidden = ui.stackPanel?.id == item.id || dragHidden || ui.menuAnchor?.id == item.id
+        val faded = hidden || expanded
         val width = (rect.width / metrics.density).dp
         val height = (rect.height / metrics.density).dp
         if (merging) {
@@ -134,6 +149,12 @@ fun HomePage(
                 RoundedRectangle(minOf(width, height) * .30f)))
         }
         val placement = if (item.isStack) rect.translate(-metrics.cellBounds(item).topLeft) else rect
+        val touch = state.iconTouch
+        // FolmeScale wraps the entire cell, while the touch mask belongs to the artwork.
+        val pressed = !item.isWidget && ui.isPressed(item)
+        val scalePressed = pressed && !(if (item.isFolder) touch.disableFolderScale else touch.disableIconScale)
+        val press = if (!item.isWidget) shortcutScale(scalePressed) else null
+        val cellCenter = metrics.cellBounds(item).center.y
         val modifier = Modifier.at(placement, metrics).itemBounds(ui, item).graphicsLayer {
             val motion = ui.home.transitions.motion
             val covered = if (item.isWidget || item.isAppPair) motion.coversWidget(item.id)
@@ -141,16 +162,17 @@ fun HomePage(
             alpha = if (faded || covered) 0f else 1f
             val stretch = resize?.stretch ?: Offset.Zero
             transformOrigin = if (resize == null) TransformOrigin.Center else TransformOrigin(0f, 0f)
-            scaleX = lift * (1f + stretch.x)
-            scaleY = lift * (1f + stretch.y)
+            val scale = press?.value ?: 1f
+            scaleX = lift * (1f + stretch.x) * scale
+            scaleY = lift * (1f + stretch.y) * scale
+            translationY = (cellCenter - rect.center.y) * (1f - scale)
             if (entrance != null) entrance(item, rect)
-            else ui.activity.userPresent?.project(this, item.id, rect.center.y - metrics.cellBounds(item).center.y)
+            else ui.activity.userPresent?.project(this, item.id, rect.center.y - cellCenter)
         }
             .semantics {
                 contentDescription = title
                 onLongClick { ui.longPress(item); true }
             }
-        val tap = Modifier.shortcutPress(ui, item)
         when {
             item.isFolder -> {
                 val children = rememberVisibleChildren(state, catalog, item.id)
@@ -163,7 +185,8 @@ fun HomePage(
             else -> {
                 val source = if (item.isLargeIcon || item.isAppPair) modifier.captureWidget(ui, item) else modifier
                 val count = if (badgeEnabled && entry != null) badges[badgeKey(entry.packageName, item.profile)] ?: 0 else 0
-                AppIcon(entry, width, source.then(tap), item, count, download?.percent)
+                val tap = source.shortcutTap(ui, item, pressed && !touch.disableIconMask)
+                AppIcon(entry, width, tap, item, count, download?.percent)
             }
         }
         if (showTitle && !faded && resize == null) {
@@ -172,10 +195,15 @@ fun HomePage(
                 IntOffset((rect.center.x - textWidth / 2).roundToInt(), (rect.bottom + metrics.labelGap).roundToInt())
             }.width((textWidth / metrics.density).dp).graphicsLayer {
                 val center = rect.bottom + metrics.labelGap + size.height / 2f
+                if (press != null) {
+                    scaleX = press.value
+                    scaleY = scaleX
+                    translationY = (cellCenter - center) * (1f - scaleY)
+                }
                 if (entrance != null) {
                     transformOrigin = TransformOrigin(.5f, (rect.center.y - rect.bottom - metrics.labelGap) / size.height.coerceAtLeast(1f))
                     entrance(item, rect)
-                } else ui.activity.userPresent?.project(this, item.id, center - metrics.cellBounds(item).center.y)
+                } else ui.activity.userPresent?.project(this, item.id, center - cellCenter)
             }
             IconLabel(title, metrics.text,
                 position.itemBounds(ui, item, label = true).clickable(interactionSource = null, indication = null) {
@@ -208,7 +236,7 @@ private fun Modifier.captureWidget(ui: Interactions, item: Item): Modifier {
 fun FloatingWidget(ui: Interactions, item: Item, modifier: Modifier) {
     val layer = ui.widgetLayers[item.id]
     var saved by remember(item.id) { mutableStateOf<ImageBitmap?>(null) }
-    val dragging = ui.draggingId == item.id
+    val dragging = ui.isDragHidden(item.id)
     LaunchedEffect(dragging, item.id) {
         // The pager disposes the source layer once a second page has passed.
         // Hold one copy for the duration of a multi-finger move.
@@ -246,6 +274,7 @@ internal fun WidgetSurface(
     visible: Boolean = true,
 ) {
     when {
+        ui.home.trial != null -> ui.home.trial?.Widget(ui, item, modifier, visible)
         ui.launcherState.simple && item.isClock() -> SimpleClock(now, weather, modifier, ui.activity::openPackage)
         item.gadget?.clearButton == true -> MemoryGadget(ui, item, modifier)
         item.gadget?.searchBar == true -> SearchGadget(ui, item, modifier)
@@ -292,21 +321,39 @@ private fun ThemeSurface(
     }
 }
 
+// Both ShortCutCommonMixin and FolderIconGetxController use FolmeScale's default spring.
+internal const val shortcutPressedScale = .90f
+internal val shortcutPressSpring = spring<Float>(.90f, 39.47842f / (.30f * .30f), .003f)
+internal const val previewPressAlpha = .18f
+internal val previewPressSpring = spring<Float>(.95f, 39.47842f / (.35f * .35f), .75f / 256f)
+internal val shortcutPressTint = Color(0x2E000000)
+internal val shortcutPressMask by lazy { ColorFilter.tint(shortcutPressTint, BlendMode.SrcAtop) }
+
+@Composable
+internal fun Interactions.isPressed(item: Item) = remember(this, item.id) {
+    derivedStateOf { pressedId == item.id }
+}.value
+
+@Composable
+private fun shortcutScale(pressed: Boolean): State<Float> {
+    val target = if (pressed) shortcutPressedScale else 1f
+    return animateFloatAsState(target, shortcutPressSpring, label = "Shortcut press")
+}
+
 @Composable
 internal fun Modifier.shortcutPress(ui: Interactions, item: Item): Modifier {
     val touch = ui.launcherState.iconTouch
-    val pressed by remember(ui, item.id) { derivedStateOf { ui.pressedId == item.id } }
-    val targetScale = if (pressed && !touch.disableIconScale) .90f else 1f
-    val amount = animateFloatAsState(targetScale, spring(.86f, 760f), label = "Shortcut press")
-    val mask = remember { ColorFilter.tint(Color(0x2E000000), BlendMode.SrcAtop) }
-    val showMask = pressed && !touch.disableIconMask
-    return graphicsLayer {
-        scaleX = amount.value
-        scaleY = scaleX
-        if (pressed && (!touch.disableIconScale || showMask)) outsets = LayerOutsets(8.dp)
-        colorFilter = if (showMask) mask else null
-    }.clickable(interactionSource = null, indication = null) { ui.open(item) }
+    val pressed = ui.isPressed(item)
+    return shortcutTap(ui, item, pressed && !touch.disableIconMask, shortcutScale(pressed && !touch.disableIconScale))
 }
+
+private fun Modifier.shortcutTap(ui: Interactions, item: Item, pressed: Boolean, scale: State<Float>? = null): Modifier =
+    graphicsLayer {
+        scaleX = scale?.value ?: 1f
+        scaleY = scaleX
+        if (pressed) outsets = LayerOutsets(8.dp)
+        colorFilter = if (pressed) shortcutPressMask else null
+    }.clickable(interactionSource = null, indication = null) { ui.open(item) }
 
 @Composable
 fun Modifier.pressScale(onClick: () -> Unit): Modifier {
@@ -401,10 +448,15 @@ fun Hotseat(ui: Interactions, state: HomeState, catalog: Catalog, metrics: Geome
             val rect = Rect(cx - size / 2, metrics.dockY - size / 2, cx + size / 2, metrics.dockY + size / 2)
             val side = (size / metrics.density).dp
             val title = itemTitle(item, entry)
+            val touch = state.iconTouch
+            val dragHidden = ui.isDragHidden(item.id)
+            val press = if (item.isFolder) shortcutScale(ui.isPressed(item) && !touch.disableFolderScale) else null
             val modifier = Modifier.at(rect, metrics).itemBounds(ui, item)
                 .graphicsLayer {
+                    scaleX = press?.value ?: 1f
+                    scaleY = scaleX
                     val covered = ui.home.transitions.motion.coversIcon(entry?.packageName, item.id)
-                    alpha = if (covered || ui.draggingId == item.id || ui.menuAnchor?.id == item.id || expandedFolder == item.id) 0f else 1f
+                    alpha = if (covered || dragHidden || ui.menuAnchor?.id == item.id || expandedFolder == item.id) 0f else 1f
                     ui.activity.userPresent?.project(this, item.id)
                 }
                 .semantics { contentDescription = title; onLongClick { ui.longPress(item); true } }
@@ -517,44 +569,91 @@ private fun AssistantMark(modifier: Modifier, ink: Color) {
 
 @Composable
 fun DragSurface(ui: Interactions, catalog: Catalog) {
-    val drag = ui.drag ?: return
+    val active = ui.drag
+    val settling = if (active == null) ui.settlingDrop else null
+    val drag = active ?: settling?.drag ?: return
     val item = drag.item
     val width = with(LocalDensity.current) { drag.bounds.width.toDp() }
     val height = with(LocalDensity.current) { drag.bounds.height.toDp() }
-    val removing = ui.overRemoveArea(drag.center)
-    val scale by animateFloatAsState(if (removing) .81f else 1.08f, spring(.79f, 490f), label = "Dragged item")
-    val position = Modifier.offset { IntOffset((drag.center.x - drag.bounds.width / 2).roundToInt(),
-        (drag.center.y - drag.bounds.height / 2).roundToInt()) }.graphicsLayer { scaleX = scale; scaleY = scale }
-    Box(Modifier.fillMaxWidth().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
-        if (!ui.editing && !item.isFolder) {
-            val color = if (removing) Color(0xFFEE3D36) else Color.White
-            Glass(Modifier.padding(top = 16.dp).size(78.dp, 34.dp), 17.dp, ContinuousCapsule) {
-                Symbol(MiuixIcons.Symbol.Delete, stringResource(if (drag.source == null) R.string.remove else R.string.cancel),
-                    Modifier.align(Alignment.Center).size(22.dp), tint = color)
+    val removing = active != null && ui.overRemoveArea(active.center)
+    val dragScale by animateFloatAsState(if (removing) .81f else 1.08f, spring(.79f, 490f), label = "Dragged item")
+    val settleProgress = remember(settling) { Animatable(0f) }
+    val speed = ui.launcherState.durationScale.coerceAtLeast(.01f)
+    if (settling != null) {
+        LaunchedEffect(settling) {
+            settleProgress.animateTo(
+                1f,
+                spring(dampingRatio = .86f, stiffness = 520f / (speed * speed)),
+            )
+            if (settling.expectsWorkspaceChange && ui.launcherState.workspace === settling.baselineWorkspace) {
+                withTimeoutOrNull(450L) {
+                    ui.home.state.first { next ->
+                        val current = if (ui.desktop != null) next?.savedLayouts?.get(LAPTOP_APPS) else next?.workspace
+                        current !== settling.baselineWorkspace
+                    }
+                }
+            }
+            // Allow two frames with dragHidden == true so HomePage snaps its animated slot before reveal.
+            withFrameNanos { }
+            withFrameNanos { }
+            if (ui.settlingDrop === settling) ui.settlingDrop = null
+        }
+    }
+    val position = Modifier.graphicsLayer {
+        val w = drag.bounds.width.coerceAtLeast(1f)
+        val h = drag.bounds.height.coerceAtLeast(1f)
+        if (active != null) {
+            translationX = active.center.x - w * .5f
+            translationY = active.center.y - h * .5f
+            scaleX = dragScale
+            scaleY = dragScale
+            alpha = 1f
+        } else if (settling != null) {
+            val p = settleProgress.value
+            val dest = settling.targetRect
+            val cx = drag.center.x + (dest.center.x - drag.center.x) * p
+            val cy = drag.center.y + (dest.center.y - drag.center.y) * p
+            val endScaleX = if (settling.mergeInto) .55f else dest.width / w
+            val endScaleY = if (settling.mergeInto) .55f else dest.height / h
+            translationX = cx - w * .5f
+            translationY = cy - h * .5f
+            scaleX = settling.startScale + (endScaleX - settling.startScale) * p
+            scaleY = settling.startScale + (endScaleY - settling.startScale) * p
+            alpha = if (settling.mergeInto) (1f - ((p - .55f) / .45f).coerceIn(0f, 1f)) else 1f
+        }
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
+        if (active != null && !ui.editing && !item.isFolder) {
+            Box(Modifier.fillMaxWidth().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+                val color = if (removing) Color(0xFFEE3D36) else Color.White
+                Glass(Modifier.padding(top = 16.dp).size(78.dp, 34.dp), 17.dp, ContinuousCapsule) {
+                    Symbol(MiuixIcons.Symbol.Delete, stringResource(if (drag.source == null) R.string.remove else R.string.cancel),
+                        Modifier.align(Alignment.Center).size(22.dp), tint = color)
+                }
             }
         }
-    }
-    val batch = ui.selected
-    if (item.id in batch && batch.size > 1) {
-        val stack = remember(batch, item.id) {
-            ui.launcherState.workspace.items.filter { it.id in batch && it.id != item.id }.take(2)
+        val batch = settling?.batch ?: ui.selected
+        if (item.id in batch && batch.size > 1) {
+            val stack = remember(batch, item.id) {
+                ui.launcherState.workspace.items.filter { it.id in batch && it.id != item.id }.take(2)
+            }
+            stack.asReversed().forEachIndexed { index, extra ->
+                val offset = 5.dp * (stack.size - index)
+                AppIcon(catalog.resolve(extra), width, position.offset(offset, -offset).alpha(.85f), extra)
+            }
         }
-        stack.asReversed().forEachIndexed { index, extra ->
-            val offset = 5.dp * (stack.size - index)
-            AppIcon(catalog.resolve(extra), width, position.offset(offset, -offset).alpha(.85f), extra)
+        when {
+            item.isFolder -> FolderIcon(item, rememberVisibleChildren(ui.launcherState, catalog, item.id), catalog, width, height,
+                ui.geometry, position) {}
+            item.isWidget -> FloatingWidget(ui, item, position.size(width, height))
+            drag.source?.icon != null -> Image(drag.source.icon.asImageBitmap(), null, position.size(width))
+            else -> AppIcon(catalog.resolve(item), width, position, item)
         }
-    }
-    when {
-        item.isFolder -> FolderIcon(item, rememberVisibleChildren(ui.launcherState, catalog, item.id), catalog, width, height,
-            ui.geometry, position) {}
-        item.isWidget -> FloatingWidget(ui, item, position.size(width, height))
-        drag.source?.icon != null -> Image(drag.source.icon.asImageBitmap(), null, position.size(width))
-        else -> AppIcon(catalog.resolve(item), width, position, item)
-    }
-    if (item.id in batch && batch.size > 1) {
-        Box(position.offset(width - 12.dp, (-12).dp).size(24.dp).background(Color(0xFF3287FF), ContinuousCapsule),
-            contentAlignment = Alignment.Center) {
-            Text(batch.size.toString(), color = Color.White, fontSize = 13.sp)
+        if (item.id in batch && batch.size > 1) {
+            Box(position.offset(width - 12.dp, (-12).dp).size(24.dp).background(Color(0xFF3287FF), ContinuousCapsule),
+                contentAlignment = Alignment.Center) {
+                Text(batch.size.toString(), color = Color.White, fontSize = 13.sp)
+            }
         }
     }
 }

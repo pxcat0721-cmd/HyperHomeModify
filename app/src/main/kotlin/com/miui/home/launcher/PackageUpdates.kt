@@ -62,7 +62,7 @@ class PackageUpdates(private val app: HomeApplication) : BroadcastReceiver() {
 
         override fun onFinished(id: Int, success: Boolean) {
             val pkg = sessions.remove(id) ?: return
-            if (success) app.initialize()
+            if (success) app.initialize(setOf(pkg))
             app.updateProgress(mapOf(pkg to -100))
         }
 

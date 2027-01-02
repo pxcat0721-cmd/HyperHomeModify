@@ -19,6 +19,9 @@ import android.os.UserHandle
 import android.os.UserManager
 import android.util.Log
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.getSystemService
 import com.miui.home.launcher.badge.BadgeStore
 import com.miui.home.launcher.PinnedShortcuts
@@ -54,6 +57,7 @@ import com.miui.home.widget.LauncherWidgetHost
 import com.miui.home.widget.QuickSearchWidgets
 import com.miui.home.widget.WidgetMaterials
 import com.miui.home.widget.ServiceDelivery
+import com.miui.home.widget.SystemMaml
 import com.miui.home.widget.ThemeStore
 import com.miui.home.widget.launcherFlags
 import com.miui.home.widget.mamlConfig
@@ -78,8 +82,15 @@ import kotlinx.coroutines.withContext
 val Context.home: HomeApplication get() = applicationContext as HomeApplication
 
 class HomeApplication : Application() {
+    private val trialState = if (BuildConfig.BUILD_TYPE == "benchmark") {
+        androidx.compose.runtime.mutableStateOf<HomeTrial?>(null)
+    } else null
+    internal var trial: HomeTrial?
+        get() = trialState?.value
+        set(value) { trialState?.value = value }
     private val systemPreferences by lazy { SystemPreferences(this) }
     val transitions by lazy { HomeTransitions(this) }
+    internal val backHook by lazy { com.miui.home.recents.BackHookBridge(this) }
     val systemUi by lazy { SystemUiConnection(this) }
     val navigationActions by lazy { NavigationActions(this) }
     val wallpaperMotion by lazy { WallpaperMotion(this) }
@@ -88,7 +99,19 @@ class HomeApplication : Application() {
     internal val desktopWindows by lazy { com.miui.home.recents.DesktopWindows(this) }
     internal var appDock: com.miui.home.ui.AppDock? = null
     val apps by lazy { AppCatalog(this) }
-    internal val maml by lazy { com.miui.home.widget.SystemMaml.find(this) }
+    // Resolve the shared engine off the main thread. A transient lookup failure
+    // can be retried when Home returns without replacing any attached host.
+    internal var mamlRuntime by mutableStateOf(newMamlLookup())
+        private set
+
+    private fun newMamlLookup() = lazy { SystemMaml.find(this) }
+
+    internal fun retryMissingMaml() {
+        if (BuildConfig.FLAVOR == "system" && mamlRuntime.isInitialized() && mamlRuntime.value == null) {
+            mamlRuntime = newMamlLookup()
+        }
+    }
+
     internal val toggles by lazy { ToggleShortcuts(this) }
     internal val folderPredictions by lazy { FolderPredictions(this) }
     val pinnedShortcuts by lazy { PinnedShortcuts(this) }
@@ -103,14 +126,16 @@ class HomeApplication : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     internal val clock by lazy { minuteUpdates() }
     private val current = MutableStateFlow<HomeState?>(null)
-    val state = current.asStateFlow()
+    private val persistentState = current.asStateFlow()
+    val state get() = trial?.state ?: persistentState
     private val installed = MutableStateFlow(Catalog(emptyList()))
-    val catalog = installed.asStateFlow()
+    private val installedCatalog = installed.asStateFlow()
+    val catalog get() = trial?.catalog ?: installedCatalog
     val badgeStore by lazy { BadgeStore(this) }
     internal val haptics by lazy { HomeHaptics(this) }
     internal val relay by lazy { com.miui.home.launcher.Handoff(this) }
     internal val mirror by lazy { com.miui.home.launcher.MirrorApps(this) }
-    val badges get() = badgeStore.counts
+    val badges get() = trial?.badges ?: badgeStore.counts
     val downloads = MutableStateFlow<Map<String, InstallProgress>>(emptyMap())
     val activeScreen = MutableStateFlow(1L)
     val openPage = MutableStateFlow<Long?>(null)
@@ -119,7 +144,12 @@ class HomeApplication : Application() {
     @Volatile internal var userPresent: java.lang.ref.WeakReference<com.miui.home.launcher.UserPresentAnimation>? = null
     val visible = MutableStateFlow(false)
     var resumed = false
+    var launcherFocused = false
+    var overviewWindowFocused = false
+    var recentsResumed = false
+    val overviewFocused get() = launcherFocused || overviewWindowFocused || recentsResumed
     internal var gestureLesson: ((android.view.MotionEvent) -> Boolean)? = null
+    @Volatile internal var intentBallReady: ((String) -> android.os.Bundle?)? = null
     val desktopFocused get() = (resumed || transitions.returning != null) && !transitions.launching
     val overview = MutableStateFlow(false)
     internal val overviewMotion = OverviewMotion(this)
@@ -162,11 +192,13 @@ class HomeApplication : Application() {
         initialize()
     }
 
-    fun initialize() {
+    fun initialize() = initialize(emptySet())
+
+    internal fun initialize(changedPackages: Set<String>, prune: Boolean = true) {
         apps.marketIcons.refresh()
         scope.launch {
             runCatching {
-                refresh()
+                refresh(changedPackages, prune)
                 val loaded = change { state ->
                     restoreHostBindings(state).updateLayouts { _, space -> space.resolveInstallations(installed.value.entries) }
                 }
@@ -402,6 +434,11 @@ class HomeApplication : Application() {
     }
 
     fun edit(onSaved: ((HomeState) -> Unit)? = null, transform: (HomeState) -> HomeState) {
+        trial?.let { session ->
+            val next = session.edit(transform)
+            onSaved?.invoke(next)
+            return
+        }
         scope.launch {
             runCatching { change(transform) }.onSuccess { saved ->
                 if (onSaved != null) withContext(Dispatchers.Main) { onSaved(saved) }
@@ -427,6 +464,7 @@ class HomeApplication : Application() {
     }
 
     fun markLaunched(key: AppKey) {
+        if (trial != null) return
         badgeStore.launched(key)
         val state = current.value ?: return
         fun Workspace.hasNewApp() = items.any { it.isNewInstall && it.appKey() == key }
@@ -477,13 +515,18 @@ class HomeApplication : Application() {
         }
     }
 
-    private fun refresh() {
-        apps.invalidate()
-        val catalog = apps.scan()
+    private fun refresh(changedPackages: Set<String> = emptySet(), prune: Boolean = true) {
+        val previous = installed.value.takeIf { changedPackages.isNotEmpty() }
+        val catalog = apps.scan(previous, changedPackages)
+        if (previous == null) apps.invalidate()
         // Repair existing rows before the tablet inventory or an install
         // callback can append the new component as a second icon.
         if (current.value == null) installed.value = catalog
-        change(catalog::rebindApplications)
+        val unlocked = getSystemService<UserManager>()?.isUserUnlocked == true
+        change { state ->
+            val rebound = catalog.rebindApplications(state)
+            if (prune && unlocked) catalog.pruneUnavailableApplications(rebound, apps::isRetainedActivity) else rebound
+        }
         installed.value = catalog
         if (catalog.storedGames.isNotEmpty() || isLauncherTablet()) change { state ->
             val next = if (state.laptop) state else state.syncGameSpace(catalog)
@@ -507,7 +550,7 @@ class HomeApplication : Application() {
     private val packages = object : LauncherApps.Callback() {
         override fun onPackageAdded(packageName: String, user: UserHandle) {
             scope.launch {
-                refresh()
+                refresh(setOf(packageName))
                 val profile = apps.serial(user)
                 change { state ->
                     val candidates = installed.value.entries.filter {
@@ -528,7 +571,7 @@ class HomeApplication : Application() {
 
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
             scope.launch {
-                refresh()
+                refresh(setOf(packageName), prune = false)
                 val profile = apps.serial(user)
                 if (profile < 0 || apps.isInstalled(packageName, user)) return@launch
                 badgeStore.setCount(packageName, profile, 0, persist = true)
@@ -548,7 +591,7 @@ class HomeApplication : Application() {
         override fun onPackageChanged(packageName: String, user: UserHandle) {
             if (packageName == "com.miui.voiceassist") navigationActions.refresh()
             scope.launch {
-                refresh()
+                refresh(setOf(packageName))
                 val progress = downloads.value[packageName]
                 if (user == android.os.Process.myUserHandle() && progress?.percent == 100) {
                     updateProgress(mapOf(packageName to -100))
@@ -560,15 +603,15 @@ class HomeApplication : Application() {
             pinnedShortcuts.refresh(packageName, user)
         }
 
-        override fun onPackagesSuspended(packageNames: Array<out String>, user: UserHandle) = initialize()
+        override fun onPackagesSuspended(packageNames: Array<out String>, user: UserHandle) = initialize(packageNames.toSet())
 
-        override fun onPackagesUnsuspended(packageNames: Array<out String>, user: UserHandle) = initialize()
+        override fun onPackagesUnsuspended(packageNames: Array<out String>, user: UserHandle) = initialize(packageNames.toSet())
 
         override fun onPackagesAvailable(names: Array<out String>, user: UserHandle, replacing: Boolean) =
-            initialize()
+            initialize(names.toSet())
 
         override fun onPackagesUnavailable(names: Array<out String>, user: UserHandle, replacing: Boolean) {
-            if (!replacing) initialize()
+            if (!replacing) initialize(names.toSet(), prune = false)
         }
     }
 }

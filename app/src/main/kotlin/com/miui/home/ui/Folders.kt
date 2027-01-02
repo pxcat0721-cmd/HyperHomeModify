@@ -181,6 +181,13 @@ class FolderDropZone(
         val slot = folderCellBounds(bounds, index, columns, rowHeight, icon, offset, rtl, iconInset)
         return slot.takeIf { bounds.contains(it.center) }
     }
+
+    fun slotBoundsInRoot(index: Int, icon: Float): Rect? {
+        if (index < 0 || bounds.isEmpty) return null
+        val slot = folderCellBounds(bounds, index, columns, rowHeight, icon, offset, rtl, iconInset)
+        val local = surface?.takeIf { it.isAttached } ?: return slot
+        return Rect(local.localToRoot(slot.topLeft), local.localToRoot(slot.bottomRight))
+    }
     var offset by mutableFloatStateOf(0f)
         private set
     private val maxScroll get() = (((children.size + columns - 1) / columns) * rowHeight - bounds.height).coerceAtLeast(0f)
@@ -234,7 +241,7 @@ internal fun FolderSurface(ui: Interactions, folder: Item, state: HomeState, cat
     val children = rememberVisibleChildren(state, catalog, folder.id)
     val source = remember(folder.id, metrics.size) {
         val slot = if (ui.editing) null else ui.workspaceBounds(folder)
-        (slot ?: ui.bounds[folder.id])?.takeIf { !it.isEmpty && it.center.x in 0f..metrics.size.width.toFloat() }
+        (slot ?: ui.currentBounds(folder.id))?.takeIf { !it.isEmpty && it.center.x in 0f..metrics.size.width.toFloat() }
     }
     val workspace = ui.home.transitions.motion
     val originScroll = remember(folder.id, source) { workspace.scrollPixels }
@@ -272,19 +279,25 @@ internal fun FolderSurface(ui: Interactions, folder: Item, state: HomeState, cat
         if (scroll == 0 || folder.id != ui.folderId) return@LaunchedEffect
         while (zone.scroll.scrollBy(scroll * zone.rowHeight * .06f) != 0f) delay(16L)
     }
-    val position by remember(ui, zone) {
-        derivedStateOf { ui.drag?.let { zone.index(it.center, it.item) } }
+    val settlingSlot = ui.settlingDrop?.takeIf {
+        it.folderTarget?.first == folder.id && state.workspace === it.baselineWorkspace
     }
-    val moving = ui.draggingId
-    LaunchedEffect(moving, ui.outsideFolder, ui.folderId) {
-        if (moving == null || ui.folderId != folder.id || !ui.outsideFolder) return@LaunchedEffect
+    val position by remember(ui, zone, settlingSlot) {
+        derivedStateOf {
+            ui.drag?.let { zone.index(it.center, it.item) } ?: settlingSlot?.folderTarget?.second
+        }
+    }
+    val moving = ui.activeDragId
+    LaunchedEffect(ui.draggingId, ui.outsideFolder, ui.folderId) {
+        val dragging = ui.draggingId ?: return@LaunchedEffect
+        if (ui.folderId != folder.id || !ui.outsideFolder) return@LaunchedEffect
         // FolderCling gives a drag entering an auto-opened folder a longer grace period.
         delay(if (ui.drag?.item?.cell?.container == folder.id) 500L else 2000L)
-        if (ui.draggingId == moving && ui.folderId == folder.id && ui.outsideFolder) ui.folderId = null
+        if (ui.draggingId == dragging && ui.folderId == folder.id && ui.outsideFolder) ui.folderId = null
     }
-    val preview = remember(children, position, moving, ui.folderId) {
+    val preview = remember(children, position, moving, ui.folderId, settlingSlot) {
         val index = position
-        val incoming = ui.drag?.item
+        val incoming = ui.drag?.item ?: settlingSlot?.drag?.item
         if (index == null || incoming == null || !incoming.isShortcut || folder.id != ui.folderId) children
         else children.filterNot { it.id == incoming.id }.toMutableList().apply { add(index.coerceAtMost(this.size), incoming) }
     }
@@ -378,16 +391,15 @@ internal fun FolderSurface(ui: Interactions, folder: Item, state: HomeState, cat
                         } else AppIcon(catalog.resolve(previewIcon), side, item = previewIcon)
                     }
                 }
-                val badgeAlpha = if (traveling && (slot == null || swap || slots.small)) {
-                    motion.artworkMix
-                } else 1f
+                val fadeBadge = traveling && (slot == null || swap || slots.small)
                 AppIcon(entry, side, bounds.graphicsLayer {
                     alpha = when {
                         ui.home.transitions.motion.coversIcon(entry?.packageName, item.id) -> 0f
                         traveling && swap -> motion.artworkMix
                         else -> 1f
                     }
-                }.then(action), item, badge, downloads[entry?.packageName]?.percent, badgeAlpha = badgeAlpha)
+                }.then(action), item, badge, downloads[entry?.packageName]?.percent,
+                    badgeAlpha = if (fadeBadge) ({ motion.artworkMix }) else null)
                 if (ui.editing && !closing) {
                     EditHandle(ui, item, Rect(0f, 0f, metrics.icon, metrics.icon), metrics)
                 }

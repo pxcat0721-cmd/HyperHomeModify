@@ -77,6 +77,7 @@ private class GlassApi : BlurApi() {
 
 private class SceneBlurApi {
     private val type = RenderNode::class.java
+    val passWindow = type.getMethod("setPassWindowBlurEnabled", java.lang.Boolean.TYPE)
     val backgroundBlur = type.getMethod("setBackgroundBlurMode", Integer.TYPE)
     val viewBlur = type.getMethod("setViewBlurMode", Integer.TYPE)
     val radius = type.getMethod("setBackgroundBlurRadius", Integer.TYPE)
@@ -92,6 +93,11 @@ private val sceneBlurApi by lazy {
 }
 
 internal val sceneBlurSupported get() = sceneBlurApi != null
+
+internal fun passWallpaperThrough(view: View, enabled: Boolean): Boolean = runCatching {
+    View::class.java.getMethod("setPassWindowBlurEnabled", Boolean::class.javaPrimitiveType)
+        .invoke(view, enabled) == true
+}.getOrDefault(false)
 
 /** Reuse the workspace under the recents filter without freezing its children.
  * RenderNode tracks their invalidations, including live widgets and icon returns.
@@ -120,7 +126,7 @@ internal fun Modifier.sceneSource(enabled: Boolean, reduced: () -> Boolean): Mod
 
 internal enum class SceneFilter(val linear: Int, val lab: Int) {
     Recents(0x6B6B6B, 0x1AB300),
-    Folder(0x828282, 0x1ACC00),
+    FolderAndDrawer(0x828282, 0x1ACC00),
     Workbench(0x828282, 0x1ACC00),
 }
 
@@ -134,7 +140,7 @@ internal fun SceneBlurLayer(
     val node = remember(style) { RenderNode("LauncherBlur") }
     val radius = when (style) {
         SceneFilter.Recents -> 120f
-        SceneFilter.Folder -> 60f * unit
+        SceneFilter.FolderAndDrawer -> 60f * unit
         SceneFilter.Workbench -> 26f * unit
     }
     Spacer(modifier.drawBehind {
@@ -145,6 +151,7 @@ internal fun SceneBlurLayer(
             if (node.setPosition(0, 0, size.width.roundToInt(), size.height.roundToInt()) || !node.hasDisplayList()) {
                 node.beginRecording()
                 node.endRecording()
+                api.passWindow.invoke(node, true)
                 api.backgroundBlur.invoke(node, 1)
                 api.viewBlur.invoke(node, 1)
             }
@@ -168,6 +175,10 @@ private val glassApi by lazy {
         if (root.getMethod("getSupportedBionicMaterial").invoke(null) == true) GlassApi() else null
     }.getOrNull() else null
 }
+
+// Replaying a native blur node in a translated or scaled backdrop changes its
+// sample coordinates on the original surface, including other views sharing it.
+internal val canRecordWorkspace get() = !sceneBlurSupported && glassApi == null
 
 private class WorkspaceLayer<T : Any>(
     context: Context, private val api: BlurApi, private val fallback: () -> Unit, private val render: View.(T) -> Unit,
@@ -247,6 +258,10 @@ internal enum class ClassicBlur(val blur: Dp, val light: List<Pair<Int, Int>>, v
     Folder(50.dp,
         listOf(0xE6747474.toInt() to 15, 0x99525252.toInt() to 18, 0x33D1D1D1 to 3),
         listOf(0x66777777 to 19, 0x33747474 to 15, 0x33000000 to 3)),
+    // GlassMaterials.popupViewGlass, using the corresponding MIUI blend mode IDs.
+    Popup(60.dp,
+        listOf(0x05000000 to 120, 0x99FFFFFF.toInt() to 21, 0x99FFFFFF.toInt() to 20),
+        listOf(0x1A000000 to 120, 0x996C6C6C.toInt() to 28, 0x99060606.toInt() to 21)),
     Indicator(18.dp,
         listOf(0x80666666.toInt() to 15, 0x26F1F1F1 to 18, 0x1AD1D1D1 to 3),
         listOf(0x1A666666 to 19, 0x33585858 to 12, 0x33585858 to 16)),
@@ -270,7 +285,9 @@ internal fun ClassicBlurLayer(
         return
     }
     val corner = with(LocalDensity.current) { radius.toPx() }
-    val blur = with(launcherDensity()) { token.blur.roundToPx() }
+    // ShortcutMenu already provides the launcher density for its entire plate.
+    val density = if (token == ClassicBlur.Popup) LocalDensity.current else launcherDensity()
+    val blur = with(density) { token.blur.roundToPx() }
     val palette = if (dark) token.dark else token.light
     androidx.compose.runtime.key(blur) {
         AndroidView(

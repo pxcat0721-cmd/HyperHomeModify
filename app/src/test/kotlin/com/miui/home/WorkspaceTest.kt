@@ -1,5 +1,7 @@
 package com.miui.home
 
+import androidx.compose.animation.core.TargetBasedAnimation
+import androidx.compose.animation.core.VectorConverter
 import com.miui.home.launcher.InstallProgress
 import com.miui.home.launcher.RelayDevice
 import com.miui.home.launcher.RelayTask
@@ -13,10 +15,15 @@ import com.miui.home.model.*
 import com.miui.home.recents.DockSide
 import com.miui.home.recents.RecentFling
 import com.miui.home.recents.RecentLayout
+import com.miui.home.recents.stackOriginShift
 import com.miui.home.recents.PadTaskGrid
 import com.miui.home.recents.RecentCardPolicy
+import com.miui.home.recents.smallWindowScale
 import com.miui.home.recents.SpringMotion
 import com.miui.home.recents.WallpaperSpring
+import com.miui.home.recents.wallpaperZoom
+import com.miui.home.recents.wallpaperPivotY
+import com.miui.home.recents.wallpaperTarget
 import com.miui.home.recents.WindowCorners
 import com.miui.home.recents.WorkspaceSpring
 import com.miui.home.recents.panelCorners
@@ -32,6 +39,10 @@ import com.miui.home.ui.Geometry
 import com.miui.home.ui.UnlockProjection
 import com.miui.home.ui.folderCellBounds
 import com.miui.home.ui.FolderSlots
+import com.miui.home.ui.shortcutPressSpring
+import com.miui.home.ui.shortcutPressedScale
+import com.miui.home.ui.previewPressAlpha
+import com.miui.home.ui.previewPressSpring
 import com.miui.home.ui.stackPose
 import com.miui.home.ui.StackFrame
 import com.miui.home.ui.StackLayout
@@ -41,7 +52,6 @@ import com.miui.home.recents.WindowPose
 import com.miui.home.recents.WindowRotation
 import com.miui.home.recents.WindowSample
 import com.miui.home.recents.dockSide
-import com.miui.home.recents.entersOverview
 import com.miui.home.recents.GestureTail
 import com.miui.home.recents.HomeHoldMotion
 import com.miui.home.recents.leavesHomeHold
@@ -62,9 +72,18 @@ import com.miui.home.ui.tabletWidgetScale
 import com.miui.home.recents.backPull
 import com.miui.home.recents.predictiveBackProgress
 import com.miui.home.recents.shouldCommitBack
+import com.miui.home.recents.BackMotionHistory
+import com.miui.home.recents.BackRelease
 import com.miui.home.widget.MamlExpression
 import com.miui.home.widget.MamlSize
+import com.miui.home.widget.PhotoCrop
 import com.miui.home.widget.WidgetRetry
+import com.miui.home.widget.acceptDrmResult
+import com.miui.home.widget.decodePhotoCrops
+import com.miui.home.widget.encodePhotoCrops
+import com.miui.home.widget.movePhoto
+import com.miui.home.widget.moveSelectedPhotoIndex
+import com.miui.home.widget.preferNativeGalleryWidget
 import com.miui.home.widget.DeliveryData
 import com.miui.home.widget.Suggestion
 import com.miui.home.widget.Keyframe
@@ -76,6 +95,21 @@ import org.junit.Test
 import kotlin.random.Random
 
 class WorkspaceTest {
+    @Test
+    fun overlappingTransitionsShareTheHighRefreshRequestUntilTheLastOwnerReleases() {
+        val signals = mutableListOf<Int>()
+        val scenes = SceneCounter { id, active -> signals.add(if (active) id else -id) }
+        val home = scenes.start(MotionScene.SwipeHome)
+        val open = scenes.start(MotionScene.OpenIcon)
+        val next = scenes.start(MotionScene.OpenIcon)
+        home.close()
+        home.close()
+        open.close()
+        assertEquals(listOf(61, 319, 1351, 321, 777, -319, -1351), signals)
+        next.close()
+        assertEquals(listOf(-61, -321, -777), signals.takeLast(3))
+    }
+
     private val phone = Grid(4, 7)
     private fun item(id: Long, x: Int, y: Int = 0, page: Long = 1) =
         Item(id, "App $id", cell = Cell(page, x, y))
@@ -120,6 +154,53 @@ class WorkspaceTest {
         assertEquals(18L, cleaned.remove(setOf(3L), false).defaultScreen)
         assertEquals(model.deleteEmptyPage(10L).deleteEmptyPage(19L), cleaned)
         assertConsistent(cleaned)
+    }
+
+    @Test
+    fun staleStockRowsDoNotReserveFolderCellsOrCreateOverflowPages() {
+        val stale = item(1, 0).copy(type = 0x20013, spanX = 2)
+        val left = item(3, 0).copy(type = ItemType.TALL_FOLDER, spanY = 2)
+        val right = left.copy(id = 4, cell = Cell(1, 1, 0))
+        val wide = item(5, 0, 2).copy(type = ItemType.WIDE_FOLDER, spanX = 2)
+        val members = listOf(item(6, 0), item(7, 1)).map { it.copy(cell = it.cell.copy(container = left.id)) }
+        val valid = listOf(left, right, wide) + members
+        val stock = Workspace(Grid(2, 3), items = listOf(stale, stale.copy(id = 2, cell = wide.cell)) + valid)
+        val imported = stock.removeFolderPlaceholders().arrange()
+        assertEquals(valid, imported.items)
+        assertEquals(listOf(1L), imported.screens)
+        assertConsistent(imported)
+
+        val legacy = stock.arrange()
+        assertEquals(2, legacy.screens.size)
+        val edited = legacy.copy(items = legacy.items.map { if (it.id == left.id) it.copy(title = "Renamed") else it })
+        val repaired = edited.removeFolderPlaceholders(stock).trimPages()
+        assertEquals(imported.screens, repaired.screens)
+        assertEquals(valid.map { it.cell }, repaired.items.map { it.cell })
+        assertEquals("Renamed", repaired.items.first().title)
+        assertEquals(members, repaired.children(left.id))
+        assertSame(repaired, repaired.removeFolderPlaceholders(stock))
+        assertConsistent(repaired)
+    }
+
+    @Test
+    fun folderRepairRespectsManualMovesAndUnrelatedItems() {
+        val stale = item(1, 0).copy(type = 0x20013, spanX = 2)
+        val small = item(2, 0).copy(type = ItemType.FOLDER)
+        val tall = item(3, 1).copy(type = ItemType.TALL_FOLDER, spanY = 2)
+        val widget = item(4, 0, 2).copy(type = ItemType.MAML, widgetId = 42, spanX = 2)
+        val valid = listOf(small, tall, widget, item(5, 0, 1))
+        val stock = Workspace(Grid(2, 3), items = listOf(stale) + valid)
+        val legacy = stock.arrange()
+        val recovered = legacy.removeFolderPlaceholders(stock).trimPages()
+        assertEquals(valid.toSet(), recovered.items.toSet())
+        assertConsistent(recovered)
+
+        val moved = small.copy(cell = Cell(2, 1, 1))
+        val edited = legacy.copy(items = legacy.items.map { if (it.id == small.id) moved else it })
+        assertEquals((valid - small + moved).toSet(), edited.removeFolderPlaceholders(stock).items.toSet())
+        val blocked = legacy.copy(items = legacy.items - stale + stale.copy(cell = Cell(2, 0, 2)) + item(8, 0))
+        assertEquals(blocked.items.filterNot { it.id == stale.id }, blocked.removeFolderPlaceholders(stock).items)
+        assertEquals(legacy.items.filterNot { it.id == stale.id }, legacy.removeFolderPlaceholders().items)
     }
 
     @Test
@@ -708,6 +789,11 @@ class WorkspaceTest {
         }
         val params = surfaceParameters(incoming, large, 186, true, 1f)
         assertEquals(170, params.size)
+        // The compositor's tileType follows the large-icon flag in the V3 constants.
+        val tileType = 16 * 9 + 11 * 2 + 1
+        assertEquals(2f, params[tileType], 0f)
+        val widget = surfaceParameters(incoming, large, 372, true, 1f, height = 186, widget = true)
+        assertEquals(0f, widget[tileType], 0f)
         assertEquals(large.cornerRatios.topLeft, params[8 * 9 + 2], .00001f)
         assertEquals(large.cornerRatios.bottomRight, params[12 * 9 + 2], .00001f)
         assertEquals(130f, large.corners.topLeft, .001f)
@@ -782,10 +868,27 @@ class WorkspaceTest {
             }
             return spring
         }
+        assertEquals(.4f, wallpaperPivotY(fullScreenAod = true, alwaysOn = true))
+        assertEquals(.5f, wallpaperPivotY(fullScreenAod = false, alwaysOn = true))
+        assertEquals(.5f, wallpaperPivotY(fullScreenAod = true, alwaysOn = false))
+        assertEquals(1.197f, wallpaperTarget(1.05f, .30f, ios = false), .00001f)
+        assertEquals(1.113f, wallpaperTarget(1.05f, .70f, ios = false), .00001f)
+        assertEquals(1.05f, wallpaperTarget(1.05f, .30f, ios = true))
+        assertEquals(.75f, wallpaperZoom(1.05f, 1f), .00001f)
+        assertEquals(.3f, wallpaperZoom(1f, .3f))
+        assertEquals(0f, wallpaperZoom(1.2f, .3f))
         val slow = replay(60)
         val fast = replay(120)
         assertEquals(slow.position, fast.position, .0002f)
         assertEquals(slow.velocity, fast.velocity, .0002f)
+        slow.reset()
+        slow.advance(.1f)
+        assertTrue(slow.settled)
+        assertEquals(1f, slow.position)
+        assertEquals(0f, slow.velocity)
+        slow.aim(.3f)
+        slow.advance(.1f)
+        assertTrue(slow.position < 1f)
         repeat(240) { fast.advance(1f / 120) }
         assertTrue(fast.settled)
         assertEquals(1f, fast.position)
@@ -798,9 +901,6 @@ class WorkspaceTest {
         assertNull(dockSide(611f, 210f, 1224f, 2912f, null))
         assertNull(dockSide(105f, 1977f, 1224f, 2912f, DockSide.SPLIT))
         assertEquals(DockSide.MINI, dockSide(730f, 476f, 1224f, 2912f, DockSide.MINI))
-        assertTrue(entersOverview(160f, 0f, 348L, true, fromHome = true))
-        assertFalse(entersOverview(205f, 0f, 171L, false))
-        assertFalse(entersOverview(180f, -515f, 742L, true))
         assertEquals(2, dragPageTarget(1, 1.19f, 620f, 1, 4))
         assertEquals(1, dragPageTarget(1, 1.19f, -600f, 1, 4))
         assertEquals(3, dragPageTarget(2, 2.76f, 310f, 1, 4))
@@ -825,8 +925,16 @@ class WorkspaceTest {
         zoom.follow(dampedPinchScale(895f / 924f), metrics)
         assertFalse(zoom.preview)
         val handoff = zoom.scale
+        val shift = zoom.shift
+        val shade = zoom.shade
         zoom.release()
         assertEquals(handoff, zoom.scale)
+        zoom.follow(1f, metrics)
+        assertEquals(handoff, zoom.scale)
+        assertEquals(shift, zoom.shift)
+        assertEquals(shade, zoom.shade)
+        zoom.follow(dampedPinchScale(326f / 924f), metrics)
+        assertEquals(.8566f, zoom.scale, .0002f)
     }
 
     @Test
@@ -865,10 +973,37 @@ class WorkspaceTest {
     }
 
     @Test
+    fun legacyWaterfallCropsOnlyTheLeadingPreviewAndAdvancesItsLane() {
+        val layout = RecentLayout("vertical", 1080f, 2400f, 3f, legacyWaterfall = true)
+        val normal = RecentLayout("vertical", 1080f, 2400f, 3f)
+        assertEquals(layout.width / 2, layout.gridStart(1) + layout.cardWidth / 2, .001f)
+        assertEquals(normal.gap, layout.gridStart(2), .001f)
+        val short = (layout.cardHeight * .73f).toInt().toFloat()
+        val cut = layout.cardHeight - short
+        assertEquals(short, layout.previewHeight(0, 2), .001f)
+        assertEquals(layout.cardHeight, layout.previewHeight(0, 1), .001f)
+        assertEquals(layout.cardHeight, layout.previewHeight(1, 6), .001f)
+        assertEquals(layout.top(6), layout.verticalCenterY(0, 6) - (short + layout.header) / 2, .001f)
+        for (index in 2..7) {
+            val shift = if (index % 2 == 0) cut else 0f
+            assertEquals(normal.verticalCenterY(index, 8) - shift, layout.verticalCenterY(index, 8), .001f)
+        }
+        assertEquals(0f, normal.waterfallInset(6), 0f)
+        assertEquals(0f, RecentLayout("vertical", 2400f, 1080f, 3f, legacyWaterfall = true).waterfallInset(6), 0f)
+        assertEquals(0f, RecentLayout("horizontal", 1080f, 2400f, 3f, legacyWaterfall = true).waterfallInset(6), 0f)
+    }
+
+    @Test
     fun overviewUsesTheSameCardFramesForHomeAndRunningTaskGestures() {
         val stack = RecentLayout("stack", 1224f, 2912f, 3.1125f)
         val horizontal = RecentLayout("horizontal", stack.width, stack.height, stack.unit)
         val vertical = RecentLayout("vertical", stack.width, stack.height, stack.unit)
+        val ids = listOf(51, 42, 33, 24)
+        assertEquals(1, stackOriginShift(ids, ids.drop(1), 1f))
+        assertEquals(0, stackOriginShift(ids, ids - 42, 1f))
+        assertEquals(0, stackOriginShift(ids, ids - 33, 1f))
+        assertEquals(-1, stackOriginShift(ids.drop(1), ids, 0f))
+        assertEquals(2, stackOriginShift(ids, ids.drop(2), 2.2f))
 
         fun left(layout: RecentLayout, index: Float, page: Float): Float {
             val depth = layout.depth(index, page, 6)
@@ -887,6 +1022,15 @@ class WorkspaceTest {
         assertEquals(243f, left(stack, 1f, 1f), 1f)
         assertEquals(279f, left(horizontal, 0f, 0f), 1f)
         assertEquals(992f, left(horizontal, 0f, 1f), 1f)
+        // The exit scale can pull a preloaded card across either edge of the viewport.
+        for (layout in listOf(stack, horizontal)) {
+            val edge = (layout.width + layout.cardWidth) / 2f
+            assertTrue(layout.deckCardVisible(edge - 1f, 1f, 1f))
+            val preload = edge + 40f + if (layout.stack) 18f * layout.unit else 0f
+            assertFalse(layout.deckCardVisible(preload, 1f, 1f))
+            assertFalse(layout.deckCardVisible(-preload, 1f, 1f))
+            assertTrue(layout.deckCardVisible(preload * .92f, .92f, 1f))
+        }
         assertEquals(665f, horizontal.centerY - (horizontal.cardHeight + horizontal.header) / 2, 1f)
         assertEquals(0, vertical.firstPage(false, 6))
         assertEquals(54f, vertical.gap, 1f)
@@ -979,6 +1123,15 @@ class WorkspaceTest {
         val search = "com.android.quicksearchbox.SearchActivity"
         val homeSettings = "com.miui.home.settings.MiuiHomeSettingActivity"
         with(RecentCardPolicy) {
+            assertTrue(hideFreeform(5, stack = true, split = false))
+            assertFalse(hideFreeform(5, stack = false, split = false))
+            assertFalse(hideFreeform(5, stack = true, split = true))
+            assertFalse(hideFreeform(1, stack = true, split = false))
+            assertTrue(smallWindowPreview(1, 5))
+            assertFalse(smallWindowPreview(6, 5))
+            assertFalse(smallWindowPreview(5, 1))
+            assertEquals(.707107f, smallWindowScale(400, 800, 400, 800), .00001f)
+            assertEquals(.36f, smallWindowScale(400, 800, 1000, 250), .00001f)
             assertFalse(acceptsActivity(search, null, tablet = false, simple = false, split = false))
             assertTrue(acceptsActivity(search, null, tablet = true, simple = false, split = false))
             assertTrue(acceptsActivity(search, null, tablet = false, simple = false, split = true))
@@ -1046,6 +1199,18 @@ class WorkspaceTest {
         assertEquals(listOf(95, 238, 555, 699), edges(grid(base.setting(Preference.SCALE, ".52")!!), provider))
         assertEquals(listOf(70, 214, 580, 723), edges(grid(base.setting(Preference.SCALE, ".69")!!), provider))
         assertEquals(listOf(87, 196, 276, 436), edges(grid(base.setting(Preference.SEARCH, "1")!!), standard))
+    }
+
+    @Test
+    fun shortcutAndFolderPressFollowTheSameScaleWhilePreviewTintSettlesSeparately() {
+        val down = TargetBasedAnimation(shortcutPressSpring, Float.VectorConverter, 1f, shortcutPressedScale)
+        val up = TargetBasedAnimation(shortcutPressSpring, Float.VectorConverter, shortcutPressedScale, 1f)
+        val preview = TargetBasedAnimation(previewPressSpring, Float.VectorConverter, 0f, previewPressAlpha)
+        assertEquals(.93409f, down.getValueFromNanos(100_000_000L), .0001f)
+        assertEquals(.96591f, up.getValueFromNanos(100_000_000L), .0001f)
+        assertEquals(.09940f, preview.getValueFromNanos(100_000_000L), .0001f)
+        assertEquals(.9f, down.getValueFromNanos(down.durationNanos), 0f)
+        assertEquals(1f, up.getValueFromNanos(up.durationNanos), 0f)
     }
 
     @Test
@@ -1133,6 +1298,17 @@ class WorkspaceTest {
         assertTrue(motion.backdrop < leading)
         val title = motion.titleAlpha
         val extra = motion.extraAlpha(12, 0)
+        val interrupted = FolderMotion()
+        interrupted.retarget(true)
+        interrupted.step(.116f)
+        val follow = interrupted.predictiveClose()
+        follow(.5f)
+        assertEquals(leading * .5f, interrupted.titlePosition, .001f)
+        assertEquals(motion.position(4, 2) * .5f, interrupted.position(4, 2), .001f)
+        follow(0f)
+        assertEquals(motion.backdrop, interrupted.backdrop, .001f)
+        assertEquals(title, interrupted.titleAlpha, .001f)
+        assertEquals(extra, interrupted.extraAlpha(12, 0), .001f)
         motion.retarget(false)
         assertEquals(title, motion.titleAlpha, .001f)
         assertEquals(extra, motion.extraAlpha(12, 0), .001f)
@@ -1219,6 +1395,75 @@ class WorkspaceTest {
         assertEquals(listOf(65_000L, 185_000L, 305_000L, null),
             (0..3).map { WidgetRetry.after(it, 5_000L, authorization = false).next })
         assertNull(WidgetRetry.after(0, 5_000L, authorization = true).next)
+        assertTrue(acceptDrmResult(paid = true, hasRights = true, supportsRights = true, result = "DRM_SUCCESS"))
+        assertFalse(acceptDrmResult(paid = true, hasRights = true, supportsRights = true, result = "DRM_ERROR_IMEI_NOT_MATCH"))
+        assertFalse(acceptDrmResult(paid = true, hasRights = true, supportsRights = true, result = "DRM_ERROR_RIGHT_OBJECT_IS_NULL"))
+        assertFalse(acceptDrmResult(paid = true, hasRights = true, supportsRights = true, result = "DRM_ERROR_ASSET_NOT_MATCH"))
+        assertFalse(acceptDrmResult(paid = true, hasRights = true, supportsRights = true, result = null))
+        assertFalse(acceptDrmResult(paid = true, hasRights = false, supportsRights = true, result = "DRM_SUCCESS"))
+        assertFalse(acceptDrmResult(paid = true, hasRights = true, supportsRights = false, result = "DRM_SUCCESS"))
+        assertTrue(acceptDrmResult(paid = false, hasRights = false, supportsRights = true, result = null))
+        assertTrue(acceptDrmResult(paid = false, hasRights = true, supportsRights = false, result = "DRM_ERROR_ASSET_NOT_MATCH"))
+        assertTrue(acceptDrmResult(paid = false, hasRights = true, supportsRights = true, result = "DRM_SUCCESS"))
+        assertTrue(acceptDrmResult(paid = false, hasRights = true, supportsRights = true, result = "DRM_ERROR_IMEI_NOT_MATCH"))
+        assertTrue(acceptDrmResult(paid = false, hasRights = true, supportsRights = true, result = "DRM_ERROR_RIGHT_OBJECT_IS_NULL"))
+        assertTrue(acceptDrmResult(paid = false, hasRights = true, supportsRights = true, result = null))
+        assertFalse(acceptDrmResult(paid = false, hasRights = true, supportsRights = true, result = "DRM_ERROR_ASSET_NOT_MATCH"))
+        assertFalse(acceptDrmResult(
+            paid = false, hasRights = true, supportsRights = true,
+            result = "DRM_ERROR_IMEI_NOT_MATCH", removeResults = setOf("DRM_ERROR_IMEI_NOT_MATCH"),
+        ))
+        assertTrue(preferNativeGalleryWidget(signatureMatches = true, providerOpenAllowed = null))
+        assertTrue(preferNativeGalleryWidget(signatureMatches = true, providerOpenAllowed = false))
+        assertTrue(preferNativeGalleryWidget(signatureMatches = false, providerOpenAllowed = true))
+        assertFalse(preferNativeGalleryWidget(signatureMatches = false, providerOpenAllowed = false))
+        assertFalse(preferNativeGalleryWidget(signatureMatches = false, providerOpenAllowed = null))
+
+        // Per-photo widget crop math, focal zoom anchoring, persistence, and drag reorder.
+        val centered = PhotoCrop().drawBounds(1000, 1000, 200f, 300f)
+        assertEquals(-50f, centered.left, 0.01f)
+        assertEquals(0f, centered.top, 0.01f)
+        assertEquals(300f, centered.width, 0.01f)
+        assertEquals(300f, centered.height, 0.01f)
+        val leftAligned = PhotoCrop(1f, 1f, 0f).drawBounds(1000, 1000, 200f, 300f)
+        assertEquals(0f, leftAligned.left, 0.01f)
+        val rightAligned = PhotoCrop(1f, -1f, 0f).drawBounds(1000, 1000, 200f, 300f)
+        assertEquals(200f, rightAligned.left + rightAligned.width, 0.01f)
+        val clamped = PhotoCrop(Float.NaN, 3f, -5f).normalized()
+        assertEquals(PhotoCrop(1f, 1f, -1f), clamped)
+
+        val panned = PhotoCrop().transform(1000, 1000, 200f, 300f, 1f, 25f, 0f, 100f, 150f)
+        assertEquals(1f, panned.scale, 0.001f)
+        assertEquals(0.5f, panned.offsetX, 0.001f)
+        assertEquals(0f, panned.offsetY, 0.001f)
+        val zoomed = PhotoCrop().transform(1000, 1000, 200f, 300f, 2f, 0f, 0f, 50f, 75f)
+        assertEquals(2f, zoomed.scale, 0.001f)
+        val beforeBounds = PhotoCrop().drawBounds(1000, 1000, 200f, 300f)
+        val afterBounds = zoomed.drawBounds(1000, 1000, 200f, 300f)
+        val imgAnchorXBefore = (50f - beforeBounds.left) / beforeBounds.width
+        val imgAnchorXAfter = (50f - afterBounds.left) / afterBounds.width
+        val imgAnchorYBefore = (75f - beforeBounds.top) / beforeBounds.height
+        val imgAnchorYAfter = (75f - afterBounds.top) / afterBounds.height
+        assertEquals(imgAnchorXBefore, imgAnchorXAfter, 0.002f)
+        assertEquals(imgAnchorYBefore, imgAnchorYAfter, 0.002f)
+        val zoomedOut = zoomed.transform(1000, 1000, 200f, 300f, 0.1f, 0f, 0f, 100f, 150f)
+        assertEquals(1f, zoomedOut.scale, 0.001f)
+        assertTrue(zoomedOut.offsetX in -1f..1f && zoomedOut.offsetY in -1f..1f)
+
+        val crops = listOf(PhotoCrop(1.75f, -0.4f, 0.6f), PhotoCrop())
+        val decoded = decodePhotoCrops(encodePhotoCrops(crops), 3)
+        assertEquals(3, decoded.size)
+        assertEquals(1.75f, decoded[0].scale, 0.001f)
+        assertEquals(-0.4f, decoded[0].offsetX, 0.001f)
+        assertEquals(0.6f, decoded[0].offsetY, 0.001f)
+        assertTrue(decoded[1].isDefault && decoded[2].isDefault)
+        assertEquals(listOf(PhotoCrop(), PhotoCrop()), decodePhotoCrops("corrupt", 2))
+
+        assertEquals(listOf("b", "c", "a"), listOf("a", "b", "c").movePhoto(0, 2))
+        assertEquals(listOf("c", "a", "b"), listOf("a", "b", "c").movePhoto(2, 0))
+        assertEquals(2, moveSelectedPhotoIndex(selected = 0, from = 0, to = 2))
+        assertEquals(0, moveSelectedPhotoIndex(selected = 1, from = 0, to = 2))
+        assertEquals(2, moveSelectedPhotoIndex(selected = 1, from = 2, to = 0))
         assertEquals(.78f, tabletWidgetScale(797f))
         assertEquals(.7875f, tabletWidgetScale(800f))
         assertEquals(.6125f, tabletWidgetScale(653f))
@@ -1342,17 +1587,28 @@ class WorkspaceTest {
     fun homeHoldReleaseUsesTheFollowGapAndTheBottomSafeArea() {
         val tail = GestureTail()
         tail.reset(0)
+        // Stock AppDrag enters overview even before the tail has settled when
+        // a quick 720 px pull ends with 35 px of deceleration over 64 ms.
+        for (t in 8..208 step 8) {
+            val up = if (t <= 144) t * 5f else 720f + (t - 144) * 35f / 64f
+            tail.move(t.toLong(), 0f, 2899f - up, 2912)
+        }
+        tail.advance(208)
+        assertFalse(tail.settled())
+        assertTrue(tail.releaseToOverview(755f, 250f, -tail.velocity().y / 3.1125f, 0f, false))
+        assertFalse(tail.releaseToOverview(755f, 250f, 1650f, 0f, false))
+        tail.reset(0)
         tail.move(400, 0f, 1982f, 2912)
         tail.advance(896)
         // A 48 px reversal is below the gap even when its last sample is fast.
         tail.updatePivot(0f, 2030f, 2912)
-        assertTrue(tail.releaseHomeHold(856f, 250f, -5402f, 0f, false))
+        assertTrue(tail.releaseToOverview(856f, 250f, -5402f, 0f, false))
         tail.updatePivot(0f, 2284f, 2912)
-        assertFalse(tail.releaseHomeHold(602f, 250f, -1065f, 0f, false))
+        assertFalse(tail.releaseToOverview(602f, 250f, -1065f, 0f, false))
         tail.advance(1256)
-        assertTrue(tail.releaseHomeHold(602f, 250f, 0f, 0f, false))
-        assertFalse(tail.releaseHomeHold(249f, 250f, 0f, 0f, false))
-        assertTrue(tail.releaseHomeHold(250f, 250f, 0f, 0f, false))
+        assertTrue(tail.releaseToOverview(602f, 250f, 0f, 0f, false))
+        assertFalse(tail.releaseToOverview(249f, 250f, 0f, 0f, false))
+        assertTrue(tail.releaseToOverview(250f, 250f, 0f, 0f, false))
 
         // Reproduce a recorded hold right at the boundary. UP must not
         // advance a second time or replace the sampled gap with velocity.
@@ -1365,9 +1621,9 @@ class WorkspaceTest {
         }
         tail.updatePivot(0f, 2146f, 2912)
         assertEquals(24.3f, tail.verticalGap, .2f)
-        assertTrue(tail.releaseHomeHold(740f, 250f, -860f, 0f, false))
+        assertTrue(tail.releaseToOverview(740f, 250f, -860f, 0f, false))
         tail.updatePivot(0f, 2154f, 2912)
-        assertFalse(tail.releaseHomeHold(732f, 250f, -860f, 0f, false))
+        assertFalse(tail.releaseToOverview(732f, 250f, -860f, 0f, false))
     }
 
     @Test
@@ -1405,6 +1661,25 @@ class WorkspaceTest {
         assertFalse(shouldCommitBack(145f, 3.25f, 160))
         assertTrue(shouldCommitBack(145f, 3.25f, 60))
         assertTrue(shouldCommitBack(180f, 3.25f, 400))
+        val back = BackMotionHistory()
+        back.reset(0)
+        back.add(156, 380f)
+        back.add(180, 438f)
+        back.add(236, 243f)
+        assertFalse(shouldCommitBack(243f, 3.25f, 236, back.velocity()))
+        back.add(340, 243f)
+        assertTrue(shouldCommitBack(243f, 3.25f, 340, back.velocity()))
+        assertFalse(shouldCommitBack(95f, 3.25f, 60, 1.67f))
+        assertTrue(shouldCommitBack(120f, 3.25f, 50, 2.27f))
+        back.reset(0)
+        back.add(500, 368f)
+        assertEquals(BackRelease.SIDEBAR, back.sidebarRelease(368f, 3.25f, split = true))
+        back.add(558, 508f)
+        assertEquals(BackRelease.BACK, back.sidebarRelease(508f, 3.25f, split = true))
+        back.add(638, 278f)
+        assertEquals(BackRelease.SIDEBAR, back.sidebarRelease(278f, 3.25f, split = false))
+        back.add(657, 233f)
+        assertEquals(BackRelease.CANCEL, back.sidebarRelease(233f, 3.25f, split = false))
         assertEquals(0f, predictiveBackProgress(-15f, 1200f), .0001f)
         assertEquals(.2f, predictiveBackProgress(240f, 1200f), .0001f)
         assertEquals(.25f, predictiveBackProgress(728f, 2912f), .0001f)
@@ -1672,6 +1947,35 @@ class WorkspaceTest {
     }
 
     @Test
+    fun parseReturnHomeHandoffValidatesBoundsAndSequence() {
+        val valid = com.miui.home.recents.parseReturnHomeHandoff(
+            enabled = true,
+            taskId = 42,
+            sequence = 5L,
+            lastSequence = 4L,
+            leftX100 = 15900,
+            topX100 = 19920,
+            rightX100 = 119600,
+            bottomX100 = 245680,
+            startWidth = 1220,
+            startHeight = 2656,
+        )
+        assertNotNull(valid)
+        assertEquals(42, valid!!.taskId)
+        assertEquals(5L, valid.sequence)
+        assertEquals(159f, valid.left, 0.001f)
+        assertEquals(199.2f, valid.top, 0.001f)
+        assertEquals(1037f / 1220f, valid.scale, 0.0001f)
+
+        // Disabled, stale sequence, invalid task ID, and inverted/empty bounds are rejected.
+        assertNull(com.miui.home.recents.parseReturnHomeHandoff(false, 42, 6L, 5L, 0, 0, 10000, 10000, 100, 100))
+        assertNull(com.miui.home.recents.parseReturnHomeHandoff(true, 42, 5L, 5L, 0, 0, 10000, 10000, 100, 100))
+        assertNull(com.miui.home.recents.parseReturnHomeHandoff(true, -1, 6L, 5L, 0, 0, 10000, 10000, 100, 100))
+        assertNull(com.miui.home.recents.parseReturnHomeHandoff(true, 42, 6L, 5L, 5000, 0, 5000, 10000, 100, 100))
+        assertNull(com.miui.home.recents.parseReturnHomeHandoff(true, 42, 6L, 5L, 0, 0, 10000, 10000, 0, 100))
+    }
+
+    @Test
     fun bigFolderBadgesShowPerAppAndFoldZoneAggregate() {
         fun children(count: Int) = (1..count).map { index ->
             Item(
@@ -1753,41 +2057,9 @@ class WorkspaceTest {
     }
 
     @Test
-    fun gestureDelayBoundsKeepImeBottomButtonsClear() {
-        assertEquals(75f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = false), 0.01f)
-        assertEquals(61.5f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = true), 0.01f)
-
-        val bounds = com.miui.home.recents.gestureDelayBounds(
-            displayWidth = 1200,
-            displayHeight = 2670,
-            density = 3f,
-            navBarBottomPx = 60f,
-            lineWidthPx = 396f,
-            lineHidden = false,
-        )!!
-        assertEquals(384f, bounds[0], 0.01f)
-        assertEquals(2610f, bounds[1], 0.01f)
-        assertEquals(816f, bounds[2], 0.01f)
-        assertEquals(2670f, bounds[3], 0.01f)
-        // Left (78..246) and right (954..1122) MIUI IME bottom buttons stay outside the delay rect.
-        assertTrue(246f < bounds[0])
-        assertTrue(954f > bounds[2])
-
-        assertNull(
-            com.miui.home.recents.gestureDelayBounds(
-                displayWidth = 1200,
-                displayHeight = 2670,
-                density = 3f,
-                navBarBottomPx = 60f,
-                lineWidthPx = 396f,
-                lineHidden = true,
-            )
-        )
-    }
-
-    @Test
     fun iosRecentsDisablesOtherTuningsSupportsBlurTogglesAndTracksNeighborsOnSwipeHome() {
-        val base = HomeState(Workspace(Grid(4, 6), listOf(1L), emptyList(), 1L))
+        val nonStack = HomeState(Workspace(Grid(4, 6), listOf(1L), emptyList(), 1L))
+            .setting(Preference.RECENTS, "vertical")!!
             .setting(Preference.RECENTS_FLAT_SWIPE, "true")!!
             .setting(Preference.RECENTS_FREE_SCROLL, "true")!!
             .setting(Preference.RECENTS_CENTER_FIRST, "true")!!
@@ -1797,6 +2069,13 @@ class WorkspaceTest {
             .setting(Preference.RECENTS_IOS_ICON_BLUR, "true")!!
             .setting(Preference.RECENTS_IOS_CARD_BLUR, "true")!!
 
+        // Non-stack recents styles keep iOS recents inactive even if the toggle was previously enabled.
+        assertFalse(nonStack.iosRecents)
+        assertFalse(nonStack.recentsTune.iosStyle)
+        assertTrue(nonStack.recentsTune.flatSwipe)
+        assertFalse(nonStack.setting(Preference.RECENTS, "horizontal")!!.iosRecents)
+
+        val base = nonStack.setting(Preference.RECENTS, "stack")!!
         val iosTune = base.recentsTune
         assertTrue(iosTune.iosStyle)
         assertTrue(iosTune.iosIconBlur)
@@ -1919,5 +2198,347 @@ class WorkspaceTest {
         assertTrue(touch.disableIconScale && touch.disableIconMask)
         assertTrue(touch.disableFolderScale && touch.disableFolderMask)
         assertTrue(touch.thirdPartyMaskFix)
+    }
+
+    @Test
+    fun gestureDelayBoundsMatchStockHeightsAndRotations() {
+        // HyperOS 4 (8.01.03.1675) GestureTouchableRegion::update_region_inner heights.
+        assertEquals(87f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = false), 0.01f)
+        assertEquals(75f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = false, tablet = true), 0.01f)
+        assertEquals(60f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = false, splitScreen = true), 0.01f)
+        assertEquals(63f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = true, landscape = false), 0.01f)
+        assertEquals(39f, com.miui.home.recents.bottomGestureHeightPx(3f, lineHidden = true, landscape = true), 0.01f)
+
+        // Portrait (rotation 0): full-width bottom strip in natural display coordinates.
+        val rot0 = com.miui.home.recents.gestureDelayBounds(1200, 2670, android.view.Surface.ROTATION_0, 87f)!!
+        assertEquals(listOf(0f, 2583f, 1200f, 2670f), rot0.toList())
+
+        // Landscape 90° CCW (rotation 1): user's bottom maps to natural left edge [0..h, 0..naturalH].
+        val rot90 = com.miui.home.recents.gestureDelayBounds(2670, 1200, android.view.Surface.ROTATION_90, 87f)!!
+        assertEquals(listOf(0f, 0f, 87f, 2670f), rot90.toList())
+
+        // Upside-down (rotation 2): user's bottom maps to natural top edge [0..naturalW, 0..h].
+        val rot180 = com.miui.home.recents.gestureDelayBounds(1200, 2670, android.view.Surface.ROTATION_180, 87f)!!
+        assertEquals(listOf(0f, 0f, 1200f, 87f), rot180.toList())
+
+        // Landscape 270° (rotation 3): user's bottom maps to natural right edge [naturalW-h..naturalW, 0..naturalH].
+        val rot270 = com.miui.home.recents.gestureDelayBounds(2670, 1200, android.view.Surface.ROTATION_270, 39f)!!
+        assertEquals(listOf(1161f, 0f, 1200f, 2670f), rot270.toList())
+
+        // Landscape-native tablet (2880x1800 at rotation 0, rotated to portrait 1800x2880 at rotation 90).
+        val padRot0 = com.miui.home.recents.gestureDelayBounds(2880, 1800, android.view.Surface.ROTATION_0, 62.5f)!!
+        assertEquals(listOf(0f, 1737.5f, 2880f, 1800f), padRot0.toList())
+        val padRot90 = com.miui.home.recents.gestureDelayBounds(1800, 2880, android.view.Surface.ROTATION_90, 62.5f)!!
+        assertEquals(listOf(0f, 0f, 62.5f, 1800f), padRot90.toList())
+
+        // Degenerate bounds return null.
+        assertNull(com.miui.home.recents.gestureDelayBounds(0, 2670, android.view.Surface.ROTATION_0, 87f))
+        assertNull(com.miui.home.recents.gestureDelayBounds(1200, 2670, android.view.Surface.ROTATION_0, 0f))
+    }
+
+    @Test
+    fun edgeStubLayoutAndVisibilityMatchHyperOs4Rules() {
+        assertTrue(com.miui.home.recents.shouldAttachEdgeStubs(gestureNavigation = true, hasEdgeHold = false))
+        assertTrue(com.miui.home.recents.shouldAttachEdgeStubs(gestureNavigation = false, hasEdgeHold = true))
+        assertFalse(com.miui.home.recents.shouldAttachEdgeStubs(gestureNavigation = false, hasEdgeHold = false))
+
+        for (flags in listOf(0L, 4L, 2048L, 1L shl 60, 1L shl 61)) {
+            assertFalse(com.miui.home.recents.edgeStubHidden(flags, emptySet()))
+            assertTrue(com.miui.home.recents.edgeStubHidden(flags or 64L, emptySet()))
+            assertTrue(com.miui.home.recents.edgeStubHidden(flags, setOf("ime")))
+        }
+
+        // Standard portrait phone (1224x2912, density=3.25, statusBar=110): 21 dp wide, 2*sb .. h-29dp.
+        val phonePortrait = com.miui.home.recents.edgeStubLayout(1224, 2912, 3.25f, 110)!!
+        assertEquals(68, phonePortrait.width)
+        assertEquals(220, phonePortrait.top)
+        assertEquals(2912 - 94 - 220, phonePortrait.height)
+
+        // Landscape phone (2912x1224): centered 60% of height (20%..80%).
+        val phoneLandscape = com.miui.home.recents.edgeStubLayout(2912, 1224, 3.25f, 110)!!
+        assertEquals(68, phoneLandscape.width)
+        assertEquals(245, phoneLandscape.top)
+        assertEquals(979 - 245, phoneLandscape.height)
+
+        // Foldable width is 24 dp; unfolded large display in landscape uses 2*sb .. h-93dp.
+        val foldPortrait = com.miui.home.recents.edgeStubLayout(1080, 2520, 3f, 96, foldable = true)!!
+        assertEquals(72, foldPortrait.width)
+        val foldLandscape = com.miui.home.recents.edgeStubLayout(2200, 1920, 3f, 96, foldable = true)!!
+        assertEquals(72, foldLandscape.width)
+        assertEquals(192, foldLandscape.top)
+        assertEquals(1920 - 279 - 192, foldLandscape.height)
+
+        // Tablet portrait (h-25dp) and landscape (h-93dp).
+        val tabletPortrait = com.miui.home.recents.edgeStubLayout(1800, 2880, 2.5f, 80, tablet = true)!!
+        assertEquals(53, tabletPortrait.width)
+        assertEquals(160, tabletPortrait.top)
+        assertEquals(2880 - 63 - 160, tabletPortrait.height)
+        val tabletLandscape = com.miui.home.recents.edgeStubLayout(2880, 1800, 2.5f, 80, tablet = true)!!
+        assertEquals(160, tabletLandscape.top)
+        assertEquals(1800 - 233 - 160, tabletLandscape.height)
+
+        assertNull(com.miui.home.recents.edgeStubLayout(0, 2000, 3f, 80))
+    }
+
+    @Test
+    fun sidebarSplitAnimatorAndGeometryMatchStockSpecs() {
+        // Rubber-band follow: anti-symmetric and asymptotically bounded by 20 dp.
+        assertEquals(0f, com.miui.home.recents.sidebarRubberBand(0f, 3f), 0.0001f)
+        val small = com.miui.home.recents.sidebarRubberBand(80f * 3f, 3f)
+        assertEquals(20f * 3f * (1f - kotlin.math.exp(-1.0).toFloat()), small, 0.01f)
+        assertEquals(-small, com.miui.home.recents.sidebarRubberBand(-80f * 3f, 3f), 0.01f)
+        assertTrue(com.miui.home.recents.sidebarRubberBand(10000f, 3f) <= 20f * 3f)
+
+        // Sidebar 3-tile metrics: 9 dp squares + 6 dp gap = 39 dp fits inside 85% of 53 dp (45.05 dp),
+        // and clamps proportionally while morphing through a 30 dp circle (85% = 25.5 dp).
+        val fullTiles = com.miui.home.recents.sidebarTileMetrics(53f * 3f, 1f, 3f)
+        assertEquals(27f, fullTiles.sizePx, 0.01f)
+        assertEquals(18f, fullTiles.gapPx, 0.01f)
+        assertEquals(9f, fullTiles.radiusPx, 0.01f)
+        val tightTiles = com.miui.home.recents.sidebarTileMetrics(30f * 3f, 1f, 3f)
+        assertEquals(30f * 3f * 0.85f, 3f * tightTiles.sizePx + 2f * tightTiles.gapPx, 0.05f)
+
+        // Spring animation: split settles at 24x53 dp (r=8 dp) and reversal returns to 30x30 dp (r=30 dp).
+        val animator = com.miui.home.recents.SidebarSplitAnimator()
+        assertTrue(animator.settled)
+        assertEquals(30f, animator.capsuleWidthDp, 0.01f)
+        assertEquals(30f, animator.capsuleHeightDp, 0.01f)
+        assertEquals(1f, animator.teardropFactor, 0.01f)
+
+        animator.setSplit(true)
+        assertFalse(animator.settled)
+        repeat(10) { animator.advance(1f / 60f) }
+        assertTrue(animator.splitProgress in 0.1f..0.95f)
+        assertTrue(animator.sidebarIconAlpha in 0.2f..0.9f)
+        assertTrue(animator.arrowIconAlpha in 0.1f..0.8f)
+
+        repeat(240) { animator.advance(1f / 60f) }
+        assertTrue(animator.settled)
+        assertEquals(24f, animator.capsuleWidthDp, 0.1f)
+        assertEquals(53f, animator.capsuleHeightDp, 0.1f)
+        assertEquals(8f, animator.capsuleRadiusDp, 0.1f)
+        assertEquals(1f, animator.splitProgress, 0.01f)
+        assertEquals(0f, animator.teardropFactor, 0.01f)
+        assertEquals(0f, animator.bridgeFactor, 0.01f)
+        assertEquals(1f, animator.sidebarIconScale, 0.01f)
+        assertEquals(1f, animator.sidebarIconAlpha, 0.01f)
+        assertEquals(0.2f, animator.arrowIconScale, 0.01f)
+        assertEquals(0f, animator.arrowIconAlpha, 0.01f)
+
+        // Reversal smoothly merges back.
+        animator.setSplit(false)
+        repeat(240) { animator.advance(1f / 60f) }
+        assertTrue(animator.settled)
+        assertEquals(30f, animator.capsuleWidthDp, 0.1f)
+        assertEquals(30f, animator.capsuleHeightDp, 0.1f)
+        assertEquals(30f, animator.capsuleRadiusDp, 0.1f)
+        assertEquals(0f, animator.splitProgress, 0.01f)
+        assertEquals(1f, animator.teardropFactor, 0.01f)
+        assertEquals(1f, animator.bridgeFactor, 0.01f)
+        assertEquals(0.3f, animator.sidebarIconScale, 0.01f)
+        assertEquals(0f, animator.sidebarIconAlpha, 0.01f)
+        assertEquals(1f, animator.arrowIconScale, 0.01f)
+        assertEquals(1f, animator.arrowIconAlpha, 0.01f)
+    }
+
+    @Test
+    fun intentBallStateCoordinatesHandshakeAndHandoffLifecycle() {
+        val state = com.miui.home.recents.IntentBallState()
+        assertFalse(state.hasSession)
+        assertNull(state.confirmReady("stale"))
+        assertNull(state.end(isUp = true))
+
+        // Start session, update finger position before ball_ready, reject mismatched session.
+        val s1 = state.begin(0f, 1500f, 320f, 1500f, sessionId = "sess-1")
+        assertTrue(state.hasSession)
+        assertFalse(state.isReady)
+        state.update(0f, 1520f, 340f, 1520f)
+        assertNull(state.confirmReady("wrong-session"))
+        assertFalse(state.isReady)
+
+        // Matching xiaoai_ball_ready returns latest coords and marks ready.
+        val coords = state.confirmReady(s1)
+        assertEquals(com.miui.home.recents.IntentBallCoords(0f, 1520f, 340f, 1520f), coords)
+        assertTrue(state.isReady)
+        // Coordinates freeze once handed off.
+        state.update(0f, 1600f, 400f, 1600f)
+
+        // ACTION_CANCEL after ballReady is the FLAG_SLIPPERY handoff: must NOT send cancel.
+        assertNull(state.end(isUp = false))
+        assertFalse(state.hasSession)
+        assertFalse(state.isReady)
+
+        // ACTION_UP after ballReady sends home_intentional_ball_up.
+        val s2 = state.begin(1224f, 1400f, 900f, 1400f, sessionId = "sess-2")
+        assertNotNull(state.confirmReady(s2))
+        assertEquals(com.miui.home.recents.NavigationActions.INTENT_BALL_UP to s2, state.end(isUp = true))
+
+        // Ending (UP or CANCEL) before ballReady sends home_intentional_ball_cancel.
+        val s3 = state.begin(0f, 1500f, 320f, 1500f, sessionId = "sess-3")
+        assertEquals(com.miui.home.recents.NavigationActions.INTENT_BALL_CANCEL to s3, state.end(isUp = true))
+        val s4 = state.begin(0f, 1500f, 320f, 1500f, sessionId = "sess-4")
+        assertEquals(com.miui.home.recents.NavigationActions.INTENT_BALL_CANCEL to s4, state.end(isUp = false))
+    }
+
+    @Test
+    fun dropProjectionMatchesEditModePageScaleShiftAndRtl() {
+        val viewport = androidx.compose.ui.unit.IntSize(1224, 2912)
+        val slot = androidx.compose.ui.geometry.Rect(100f, 400f, 286f, 586f)
+        assertEquals(slot, com.miui.home.ui.desktopRectInRoot(slot, viewport, 1f, 0f, rtl = false))
+        val mirrored = com.miui.home.ui.desktopRectInRoot(slot, viewport, 1f, 0f, rtl = true)
+        assertEquals(1224f - 286f, mirrored.left, .001f)
+        assertEquals(1224f - 100f, mirrored.right, .001f)
+        assertEquals(slot.top, mirrored.top, .001f)
+
+        val scaled = com.miui.home.ui.desktopRectInRoot(slot, viewport, .85f, -120f, rtl = false)
+        assertEquals(612f + (100f - 612f) * .85f, scaled.left, .001f)
+        assertEquals(1456f + (400f - 1456f) * .85f - 120f, scaled.top, .001f)
+        assertEquals(slot.width * .85f, scaled.width, .001f)
+        assertEquals(slot.height * .85f, scaled.height, .001f)
+    }
+
+    @Test
+    fun invisibleGhostItemsNeverMergeIntoFoldersOrDisplaceVisibleIcons() {
+        val coolapk = item(1, 0, 0).copy(type = ItemType.DEEP_SHORTCUT)
+        val ghost = item(2, 1, 0) // Unavailable APP row occupying (1, 0)
+        val neighbor = item(3, 2, 0).copy(type = ItemType.DEEP_SHORTCUT)
+        val base = Workspace(phone, listOf(1L), listOf(coolapk, ghost, neighbor))
+        val state = HomeState(base)
+        val catalog = Catalog(emptyList())
+        val invisible = catalog.invisibleIds(state)
+        assertTrue(ghost.id in invisible)
+        assertFalse(coolapk.id in invisible)
+
+        // Moving Coolapk onto the ghost's cell must NOT create a folder or swap the ghost back into (0, 0).
+        val moved = base.move(coolapk.id, Cell(1, 1, 0), combine = true, invisible = invisible)
+        assertTrue(moved.items.none { it.isFolder })
+        assertEquals(Cell(1, 1, 0), moved.items.single { it.id == coolapk.id }.cell)
+        assertEquals(Cell(1, 2, 0), moved.items.single { it.id == neighbor.id }.cell)
+
+        // Extracting Coolapk from a legacy [Coolapk, Ghost] folder dissolves it; moving Coolapk back must stay a plain icon.
+        val folder = Item(10, "Folder", type = ItemType.FOLDER, cell = Cell(1, 1, 0))
+        val legacy = Workspace(
+            phone,
+            listOf(1L),
+            listOf(
+                folder,
+                coolapk.copy(cell = Cell(-1, 0, 0, folder.id)),
+                ghost.copy(cell = Cell(-1, 1, 0, folder.id)),
+            ),
+        )
+        val legacyState = HomeState(legacy)
+        assertTrue(catalog.isItemVisible(legacyState, folder))
+        val extracted = legacy.move(coolapk.id, Cell(1, 0, 0), combine = true, invisible = catalog.invisibleIds(legacyState))
+        assertTrue(extracted.items.none { it.isFolder })
+        assertEquals(Cell(1, 1, 0), extracted.items.single { it.id == ghost.id }.cell)
+        val movedBack = extracted.move(coolapk.id, Cell(1, 1, 0), combine = true, invisible = catalog.invisibleIds(HomeState(extracted)))
+        assertTrue(movedBack.items.none { it.isFolder })
+        assertEquals(Cell(1, 1, 0), movedBack.items.single { it.id == coolapk.id }.cell)
+
+        // A folder whose children are all invisible is hidden itself.
+        val ghostOnlyFolder = Workspace(
+            phone,
+            listOf(1L),
+            listOf(
+                folder,
+                item(20, 0).copy(cell = Cell(-1, 0, 0, folder.id)),
+                item(21, 1).copy(cell = Cell(-1, 1, 0, folder.id)),
+            ),
+        )
+        assertFalse(catalog.isItemVisible(HomeState(ghostOnlyFolder), folder))
+
+        // On a full single page, placing a visible icon over a retained ghost must not spawn an empty extra page.
+        val fullVisible = (0 until phone.columns * phone.rows).map { idx ->
+            item(100L + idx, idx % phone.columns, idx / phone.columns).copy(type = ItemType.DEEP_SHORTCUT)
+        }
+        val packed = Workspace(phone, listOf(1L), fullVisible + ghost.copy(cell = Cell(1, 0, 0)))
+            .arrange(invisible = setOf(ghost.id))
+        assertEquals(listOf(1L), packed.screens)
+    }
+
+    @Test
+    fun recentsTransitionStateMachineRecoversFromNonTaskMergesInterruptsAndStaleOverview() {
+        // Non-task merges while finishing must retry then force-finish instead of deadlocking Shell.
+        assertEquals(
+            com.miui.home.recents.NonTaskMergeAction.IGNORE,
+            com.miui.home.recents.nonTaskMergeAction(finishing = false, retries = 0),
+        )
+        assertEquals(
+            com.miui.home.recents.NonTaskMergeAction.RETRY_MERGE_FINISH,
+            com.miui.home.recents.nonTaskMergeAction(finishing = true, retries = 0),
+        )
+        assertEquals(
+            com.miui.home.recents.NonTaskMergeAction.RETRY_MERGE_FINISH,
+            com.miui.home.recents.nonTaskMergeAction(finishing = true, retries = 1),
+        )
+        assertEquals(
+            com.miui.home.recents.NonTaskMergeAction.FORCE_FINISH,
+            com.miui.home.recents.nonTaskMergeAction(finishing = true, retries = 2),
+        )
+
+        // Shell cancel back to app must close inline overview and must not fall back to showOverview.
+        val overviewGoal = com.miui.home.recents.SwipeUpTransition.Destination.OVERVIEW
+        val homeGoal = com.miui.home.recents.SwipeUpTransition.Destination.HOME
+        assertTrue(com.miui.home.recents.shouldCloseOverviewOnInterrupt(toHome = false, goal = overviewGoal, hadOverview = true))
+        assertTrue(com.miui.home.recents.shouldCloseOverviewOnInterrupt(toHome = true, goal = homeGoal, hadOverview = true))
+        assertFalse(com.miui.home.recents.shouldCloseOverviewOnInterrupt(toHome = true, goal = overviewGoal, hadOverview = true))
+        assertFalse(com.miui.home.recents.shouldCloseOverviewOnInterrupt(toHome = false, goal = overviewGoal, hadOverview = false))
+
+        assertFalse(
+            com.miui.home.recents.shouldFallbackOnInterrupt(
+                remote = false, wasFinishing = false, wasAttached = true, consumed = false, toHome = false, goal = overviewGoal,
+            ),
+        )
+        assertTrue(
+            com.miui.home.recents.shouldFallbackOnInterrupt(
+                remote = false, wasFinishing = false, wasAttached = false, consumed = false, toHome = false, goal = overviewGoal,
+            ),
+        )
+        assertTrue(
+            com.miui.home.recents.shouldFallbackOnInterrupt(
+                remote = false, wasFinishing = false, wasAttached = true, consumed = true, toHome = false, goal = overviewGoal,
+            ),
+        )
+        assertTrue(
+            com.miui.home.recents.shouldFallbackOnInterrupt(
+                remote = false, wasFinishing = false, wasAttached = true, consumed = false, toHome = true, goal = overviewGoal,
+            ),
+        )
+
+        // Inline overview must not be opened behind a focused external app when Launcher is transiently visible.
+        assertTrue(com.miui.home.recents.shouldUseInlineOverview(homeVisible = true, overviewFocused = true, externalAppForeground = false))
+        assertFalse(com.miui.home.recents.shouldUseInlineOverview(homeVisible = true, overviewFocused = false, externalAppForeground = true))
+        assertFalse(com.miui.home.recents.shouldUseInlineOverview(homeVisible = false, overviewFocused = false, externalAppForeground = false))
+
+        // External app detection distinguishes regular apps and home settings from Launcher/Recents/overlays.
+        val homePkg = "com.miui.home"
+        assertTrue(com.miui.home.recents.isExternalAppTask("com.miui.calculator", "com.miui.calculator.cal.CalculatorActivity", homePkg, 1, false))
+        assertTrue(com.miui.home.recents.isExternalAppTask(homePkg, "com.miui.home.settings.MiuiHomeSettingActivity", homePkg, 1, false))
+        assertFalse(com.miui.home.recents.isExternalAppTask(homePkg, "com.miui.home.launcher.Launcher", homePkg, 2, true))
+        assertFalse(com.miui.home.recents.isExternalAppTask(homePkg, "com.miui.home.recents.RecentsActivity", homePkg, 1, false))
+        assertFalse(com.miui.home.recents.isExternalAppTask("com.miui.personalassistant", "com.miui.personalassistant.Overlay", homePkg, 1, false))
+        assertFalse(com.miui.home.recents.isExternalAppTask("com.android.quicksearchbox", "com.android.quicksearchbox.SearchActivity", homePkg, 1, false))
+    }
+
+    @Test
+    fun photoCropNanCentroidAndInvisibleDockItemsStaySafe() {
+        val crop = com.miui.home.widget.PhotoCrop(scale = 2f, offsetX = .25f, offsetY = -.25f)
+        val transformed = crop.transform(1000, 1000, 400f, 400f, 1.5f, 10f, -10f, Float.NaN, Float.POSITIVE_INFINITY)
+        assertTrue(transformed.scale.isFinite())
+        assertTrue(transformed.offsetX.isFinite())
+        assertTrue(transformed.offsetY.isFinite())
+
+        val fullPage = (0 until phone.columns * phone.rows).map { idx ->
+            item(100L + idx, idx % phone.columns, idx / phone.columns).copy(type = ItemType.DEEP_SHORTCUT)
+        }
+        val visibleDock = (0 until phone.dockCapacity).map { idx ->
+            item(200L + idx, idx, 0).copy(type = ItemType.DEEP_SHORTCUT, cell = Cell(0, idx, 0, HOTSEAT))
+        }
+        val hiddenDock = item(300L, 4, 0).copy(cell = Cell(0, 4, 0, HOTSEAT))
+        val arranged = Workspace(phone, listOf(1L), fullPage + visibleDock + hiddenDock)
+            .arrange(invisible = setOf(hiddenDock.id))
+        assertEquals(listOf(1L), arranged.screens)
+        assertEquals(HOTSEAT, arranged.items.single { it.id == hiddenDock.id }.cell.container)
+        assertEquals(phone.dockCapacity, arranged.items.count { it.inDock && it.id != hiddenDock.id })
     }
 }

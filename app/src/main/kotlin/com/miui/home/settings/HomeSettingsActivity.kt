@@ -53,11 +53,6 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private const val SWITCH_PA_KEY = "switch_personal_assistant"
-private const val PA_MIUI = "personal_assistant_miui"
-private const val PA_GOOGLE = "personal_assistant_google"
-private const val PA_NONE = "personal_assistant_none"
-
 class MiuiHomeSettingActivity : SettingsScreen(R.string.home)
 class AboutActivity : SettingsScreen(R.string.about)
 class IconCustomizeActivity : SettingsScreen(R.string.icon_style)
@@ -120,16 +115,8 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             return
         }
         val drawerOnly = titleId == R.string.mode && intent.getBooleanExtra("is_drawer_setting", false)
-        var nextMode by rememberSaveable { mutableStateOf<String?>(null) }
-        fun exitSettings() {
-            if (titleId == R.string.mode) nextMode?.takeIf { it != state.mode }?.let { mode ->
-                if (mode != "elderlyMan" || !requestSimpleMode()) home.set(Preference.MODE, mode)
-            }
-            finish()
-        }
-        BackHandler(enabled = titleId == R.string.mode) { exitSettings() }
         val drawerPage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == RESULT_OK) exitSettings()
+            if (result.resultCode == RESULT_OK) finish()
         }
         var category by remember { mutableStateOf<DrawerCategory?>(null) }
         var removeShortcut by remember { mutableStateOf<AppEntry?>(null) }
@@ -171,7 +158,7 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
             tablet && iconColors != null -> R.string.icon_background_color
             else -> titleId
         }
-        SettingsScaffold(stringResource(heading), ::exitSettings,
+        SettingsScaffold(stringResource(heading), ::finish,
             tablet = tablet, wideMargins = wideMargins,
             showBack = !tablet || titleId != R.string.home && iconColors == null,
             expandTitle = titleId == R.string.recents_style || titleId == R.string.search_settings,
@@ -209,9 +196,9 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
         }) {
             when (titleId) {
                 R.string.home -> homeSettings(state, ::openPrivacy)
-                R.string.mode -> modeSettings(state, drawerOnly, nextMode ?: state.mode,
-                    open = { action -> drawerPage.launch(Intent("$packageName.action.$action").setPackage(packageName)) },
-                    select = { nextMode = it })
+                R.string.mode -> modeSettings(state, drawerOnly) { action ->
+                    drawerPage.launch(Intent("$packageName.action.$action").setPackage(packageName))
+                }
                 R.string.search_settings -> item { SearchStyle(state) }
                 R.string.home_switch_personal_assistant -> personalAssistantSettings(state)
                 R.string.dock_bar -> item { DockSettings(state, catalog) }
@@ -249,11 +236,22 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                 R.string.recents_style -> {
                     if (tablet || !state.iosRecents) item {
                         val styles = if (tablet) Preference.tabletTaskStyles else Preference.taskStyles
-                        StylePreviews(Preference.RECENTS, styles, state.get(Preference.RECENTS), tablet = tablet) {
+                        StylePreviews(
+                            Preference.RECENTS, styles, state.get(Preference.RECENTS), tablet = tablet,
+                            legacyWaterfall = !tablet && state.enabled(Preference.LEGACY_WATERFALL),
+                        ) {
                             home.set(Preference.RECENTS, it)
                         }
                     }
                     settingsCard {
+                        if (!tablet && state.get(Preference.RECENTS) == "vertical") {
+                            SwitchPreference(
+                                title = stringResource(R.string.legacy_waterfall),
+                                summary = stringResource(R.string.legacy_waterfall_summary),
+                                checked = state.enabled(Preference.LEGACY_WATERFALL),
+                                onCheckedChange = { home.set(Preference.LEGACY_WATERFALL, it.toString()) },
+                            )
+                        }
                         ToggleSetting(state, Preference.MEMORY, R.string.show_memory, singleLineMargin)
                         ArrowPreference(
                             title = stringResource(R.string.blur_preview),
@@ -302,9 +300,12 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                 val assistantOn = state.enabled(Preference.ASSISTANT)
                 PreferenceRow(stringResource(R.string.personal_assistant),
                     stringResource(if (assistantOn) R.string.on else R.string.off)) {
-                    val target = if (BuildConfig.FLAVOR == "system") assistantSettings() else null
-                    if (target != null) launchSettings(target)
-                    else home.set(Preference.ASSISTANT, (!assistantOn).toString())
+                    val target = if (BuildConfig.FLAVOR == "system" && !internationalBuild) assistantSettings() else null
+                    when {
+                        target != null -> launchSettings(target)
+                        BuildConfig.FLAVOR == "system" -> route(LauncherPersonalAssistantSettingActivity::class.java)
+                        else -> home.set(Preference.ASSISTANT, (!assistantOn).toString())
+                    }
                 }
                 Choice(state, Preference.DOWN, R.string.down)
                 PreferenceRow(stringResource(R.string.search_settings),
@@ -379,14 +380,15 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
     }
 
     private fun LazyListScope.modeSettings(
-        state: HomeState, drawerOnly: Boolean, selected: String, open: (String) -> Unit, select: (String) -> Unit,
+        state: HomeState, drawerOnly: Boolean, open: (String) -> Unit,
     ) {
         if (!drawerOnly) item {
             val modes = Preference.choices.getValue(Preference.MODE)
-            StylePreviews(Preference.MODE, if (tablet) modes.take(2) else modes, selected,
-                tablet = tablet, onSelect = select)
+            StylePreviews(Preference.MODE, if (tablet) modes.take(2) else modes, state.mode, tablet = tablet) { mode ->
+                if (mode != "elderlyMan" || !requestSimpleMode()) home.set(Preference.MODE, mode)
+            }
         }
-        if (drawerOnly || selected == "drawer") settingsCard {
+        if (drawerOnly || state.drawer) settingsCard {
             SwitchPreference(
                 title = stringResource(R.string.drawer_suggest),
                 summary = stringResource(R.string.drawer_suggest_summary),

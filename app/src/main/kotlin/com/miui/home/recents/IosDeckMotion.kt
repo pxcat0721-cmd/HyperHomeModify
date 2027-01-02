@@ -1,16 +1,26 @@
 package com.miui.home.recents
 
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sqrt
 
@@ -449,10 +459,63 @@ internal fun iosDeckDismisses(up: Float, upSpeed: Float, travel: Float, point: F
     return upSpeed > threshold || upSpeed >= -threshold && up >= travel * .5f
 }
 
+/** Recover finger travel before applying resistance to a regrabbed spring. */
+internal fun iosRubberBandTravel(offset: Float, range: Float): Float {
+    if (range <= 0f || offset <= 0f) return 0f
+    return offset / (.55f * (1f - offset / range)).coerceAtLeast(.0001f)
+}
+
 internal fun iosDeckPagingSpring(widthDp: Float): SpringSpec<Float> {
     val width = widthDp.coerceIn(0f, 1024f)
     val pull = .000359090909f - width * .000000184659091f
     val friction = .966818182f + width * .00000994318182f
     val stiffness = pull * sqrt(friction) * 1_000_000f
     return spring(-500f * ln(friction) / sqrt(stiffness), stiffness)
+}
+
+private val setFreeformBackdropEffect by lazy {
+    runCatching {
+        RenderNode::class.java.getMethod("setBackdropRenderEffect", RenderEffect::class.java)
+    }.getOrNull()
+}
+
+private const val FREEFORM_COLOR_CONTROLS = """
+    uniform shader backdrop;
+    half4 main(float2 position) {
+        half4 sampleColor = backdrop.eval(position);
+        half3 rgb = sampleColor.rgb / max(sampleColor.a, 0.001);
+        rgb = sqrt(mix(rgb * rgb, half3(1.0), 0.105));
+        rgb = (rgb - 0.5) * 1.24 + 0.5;
+        half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));
+        rgb = saturate(mix(half3(luma), rgb, 2.4));
+        half3 light = saturate(rgb + (2.0 * 173.0 / 255.0 - 1.0));
+        return half4(mix(rgb, light, 0.2) * sampleColor.a, sampleColor.a);
+    }
+"""
+
+private val freeformBackdropColors by lazy {
+    RenderEffect.createRuntimeShaderEffect(RuntimeShader(FREEFORM_COLOR_CONTROLS), "backdrop")
+}
+
+// HWUI samples earlier cards inside the existing continuous clip. Keep the
+// foreground preview and its privacy treatment outside this cached node.
+internal fun Modifier.iosFreeformBackdrop(): Modifier = drawWithCache {
+    val node = setFreeformBackdropEffect?.let { setter ->
+        runCatching {
+            val radius = 24.dp.toPx()
+            val blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+            val effect = RenderEffect.createChainEffect(freeformBackdropColors, blur)
+            RenderNode("FreeformBackdrop").apply {
+                setPosition(0, 0, size.width.roundToInt(), size.height.roundToInt())
+                setter.invoke(this, effect)
+                beginRecording()
+                endRecording()
+            }
+        }.getOrNull()
+    }
+    onDrawBehind {
+        val canvas = drawContext.canvas.nativeCanvas
+        if (node != null && canvas.isHardwareAccelerated) canvas.drawRenderNode(node)
+        else drawRect(Color(0x4DA9A9A9))
+    }
 }

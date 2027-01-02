@@ -469,8 +469,18 @@ internal fun rememberGeometry(
     val actions by context.home.navigationActions.options.collectAsStateWithLifecycle()
     val lineHidden = !secondary && actions.hidden
     val tablet = remember(context) { context.isLauncherTablet() }
-    return remember(size, density, unit, status, navigation, lineHidden, state.workspace.grid, state.preferences,
-        secondary, relays, mirror, tablet, recentDock, split) {
+    // A stack selection is persisted in preferences on every swipe. Only
+    // geometry inputs should replace the grid and restart its dependent effects.
+    val prefs = state.preferences
+    return remember(
+        size, density, unit, status, navigation, lineHidden,
+        state.workspace.grid, state.mode, prefs[Preference.SCALE], prefs[Preference.NO_WORD],
+        prefs[Preference.SEARCH], prefs[Preference.DOCK_ASSISTANT], prefs[Preference.DOCK_SEARCH],
+        prefs[Preference.DOCK_BAR], prefs[Preference.DOCK_BAR_HEIGHT], prefs[Preference.DOCK_BAR_WIDTH],
+        prefs[Preference.DOCK_BAR_OFFSET], prefs[Preference.LAYOUT_DOCK_MAX], prefs[Preference.LAYOUT_ICON_SCALE],
+        prefs[Preference.LAYOUT_TOP_PADDING], prefs[Preference.LAYOUT_BOTTOM_MARGIN], prefs[Preference.LAYOUT_VERTICAL_SPACING],
+        secondary, relays, mirror, tablet, recentDock, split,
+    ) {
         val half = split != null && size.width > size.height
         val pad = if (tablet) TabletDisplay(context.resources.displayMetrics, context.display.mode) else null
         Geometry(size, density.density, status, navigation, state, secondary, unit, lineHidden,

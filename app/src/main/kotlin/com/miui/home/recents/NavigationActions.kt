@@ -164,6 +164,26 @@ class NavigationActions(private val app: HomeApplication) {
             .onFailure { Log.w("HomeGestures", "Navigation shortcut unavailable", it) }.getOrDefault(false)
     }
 
+    // Matches HyperOS 4 (8.01.03.1675) IntentBallHelper::start_voice_service:
+    // VoiceService dispatches home_intentional_ball / _up / _cancel via voice_assist_function_key
+    // and correlates the xiaoai_ball_ready ContentProvider callback with voice_assist_session.
+    fun invokeIntentBall(action: NavAction?, functionKey: String, session: String): Boolean {
+        if (functionKey == INTENT_BALL_START && app.systemUiFlags.value and (8L or 64L or 1024L) != 0L) return false
+        val target = action?.component?.takeIf { it.packageName == VOICE } ?: VOICE_SERVICE
+        val intentAction = action?.action?.ifBlank { Intent.ACTION_ASSIST } ?: Intent.ACTION_ASSIST
+        val request = Intent(intentAction).setComponent(target)
+            .putExtra("mirim_service_boost", true)
+            .putExtra("triggerType", NavTrigger.EDGE_HOLD.key)
+            .putExtra("triggerFrom", "MiuiHome")
+            .putExtra("voice_assist_start_from_key", INTENT_BALL_START)
+            .putExtra("voice_assist_function_key", functionKey)
+            .putExtra("voice_assist_session", session)
+            .putExtra("gesture_event_timestamp", System.currentTimeMillis())
+        return runCatching { app.startService(request) != null }
+            .onFailure { Log.w("HomeGestures", "Intent ball service unavailable ($functionKey)", it) }
+            .getOrDefault(false)
+    }
+
     private fun supportsContextualSearch() =
         app.packageManager.hasSystemFeature("android.software.contextualsearch") ||
             app.packageManager.hasSystemFeature("com.google.android.feature.CONTEXTUAL_SEARCH")
@@ -196,10 +216,15 @@ class NavigationActions(private val app: HomeApplication) {
         }
     }
 
-    private companion object {
-        const val VOICE = "com.miui.voiceassist"
-        const val CIRCLE = "launch_google_search"
-        val VOICE_PROVIDER = Uri.parse("content://com.miui.voiceassist.contentprovider.GlobalContentProvider")
-        val SUPPORTED = setOf("VoiceAssistant", "VoiceAssistantVoiceInput", "VoiceAssistantScreenRecognizer", "VoiceAssistantIntentBall")
+    companion object {
+        const val INTENT_BALL_ID = "VoiceAssistantIntentBall"
+        const val INTENT_BALL_START = "home_intentional_ball"
+        const val INTENT_BALL_UP = "home_intentional_ball_up"
+        const val INTENT_BALL_CANCEL = "home_intentional_ball_cancel"
+        private const val VOICE = "com.miui.voiceassist"
+        private val VOICE_SERVICE = ComponentName(VOICE, "com.xiaomi.voiceassistant.VoiceService")
+        private const val CIRCLE = "launch_google_search"
+        private val VOICE_PROVIDER = Uri.parse("content://com.miui.voiceassist.contentprovider.GlobalContentProvider")
+        private val SUPPORTED = setOf("VoiceAssistant", "VoiceAssistantVoiceInput", "VoiceAssistantScreenRecognizer", INTENT_BALL_ID)
     }
 }

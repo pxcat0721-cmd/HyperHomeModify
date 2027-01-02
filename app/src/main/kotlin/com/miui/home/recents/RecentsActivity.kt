@@ -1,5 +1,7 @@
 package com.miui.home.recents
 
+import com.miui.home.MotionScene
+
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -10,7 +12,6 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.graphics.Shader
-import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -32,11 +33,14 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,6 +61,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
@@ -108,6 +115,8 @@ import com.miui.home.launcher.Launcher
 import com.miui.home.model.Preference
 import com.miui.home.ui.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -153,13 +162,21 @@ class RecentsActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        home.recentsResumed = true
+        home.overview.value = true
         home.wallpaperMotion.animateTo(WallpaperMotion.OVERVIEW)
         generation++
     }
 
+    override fun onPause() {
+        home.recentsResumed = false
+        super.onPause()
+    }
+
     override fun onStop() {
+        home.recentsResumed = false
         home.recentsKeyboard.cancel()
-        home.overview.value = false
+        if (!home.overviewMotion.inline) home.overview.value = false
         super.onStop()
         if (!isChangingConfigurations) finish()
     }
@@ -243,6 +260,9 @@ private fun ComponentActivity.OverviewContent(
     DisposableEffect(repository) { onDispose { repository.release() } }
     val host = home.overviewMotion
     val embedded = this is Launcher
+    val visit = if (embedded) host.entryGeneration else generation
+    val currentVisit by rememberUpdatedState(visit)
+    fun ownsOverview() = if (embedded) host.inline && host.entryGeneration == visit else currentVisit == visit
     val tablet = remember(home) { home.isLauncherTablet() }
     val splitStage = if (tablet) home.splitScreen.homeStage.collectAsStateWithLifecycle().value else null
     val visible = !embedded || host.inline
@@ -282,12 +302,13 @@ private fun ComponentActivity.OverviewContent(
     }
     val catalog by home.catalog.collectAsStateWithLifecycle()
     var tasks by remember { mutableStateOf(drag?.initialTasks) }
-    var leaving by remember { mutableStateOf(emptySet<Int>()) }
-    var cleaning by remember { mutableStateOf(false) }
+    var leaving by remember(visit) { mutableStateOf(emptySet<Int>()) }
+    var cleaning by remember(visit) { mutableStateOf(false) }
     var draggedCard by remember { mutableStateOf<Pair<Int, Float>?>(null) }
-    val cleanProgress = remember { Animatable(0f) }
+    val cleanProgress = remember(visit) { Animatable(0f) }
     var selected by remember { mutableStateOf<SelectedTask?>(null) }
     var focusTask by remember { mutableStateOf<Int?>(null) }
+    val carouselAnimation = remember { mutableStateOf<Job?>(null) }
     var pairing by remember { mutableStateOf<RecentTask?>(null) }
     val blurred = state.entries(Preference.BLURRED)
     val scope = rememberCoroutineScope()
@@ -297,7 +318,7 @@ private fun ComponentActivity.OverviewContent(
     val source = if (embedded && drag == null) host.sourceId else drag?.taskId
     val navigation by home.navigationActions.options.collectAsStateWithLifecycle()
 
-    LaunchedEffect(generation, catalog, source, splitStage?.taskId) {
+    LaunchedEffect(generation, catalog, source, splitStage?.taskId, style) {
         val entries = repository.tasks(source)
         tasks = if (source == null || entries.firstOrNull()?.contains(source) == true) entries
             else entries.sortedByDescending { it.contains(source) }
@@ -305,19 +326,23 @@ private fun ComponentActivity.OverviewContent(
     SideEffect { drag?.taskCount = tasks.orEmpty().size }
     if (!visible && drag != null && !drag.fromHome && !drag.prepareCards) return
 
-    suspend fun dismiss(entries: List<RecentTask>): Boolean {
+    suspend fun dismiss(task: RecentTask): Boolean {
         val removed = withContext(Dispatchers.IO) {
-            entries.filter { task -> runCatching { repository.dismiss(task) }.getOrDefault(false) }.mapTo(mutableSetOf()) { it.id }
+            runCatching { repository.dismiss(task) }.getOrDefault(false)
         }
-        val remaining = if (entries.any { it.panes.isNotEmpty() && it.id !in removed }) repository.tasks(source)
-            else tasks.orEmpty().filterNot { it.id in removed }
-        if (removed.isEmpty() && entries.isNotEmpty()) home.toast(R.string.task_remove_failed)
+        val remaining = if (!removed && task.panes.isNotEmpty()) repository.tasks(source)
+            else tasks.orEmpty().filterNot { removed && it.id == task.id }
+        if (!ownsOverview()) return removed
+        if (!removed) home.toast(R.string.task_remove_failed)
         tasks = remaining
-        if (tablet && removed.isNotEmpty()) host.tasksChanged()
+        if (tablet && removed) host.tasksChanged()
         if (remaining.isEmpty()) onFinish()
-        return removed.isNotEmpty()
+        return removed
     }
     fun open(entry: RecentTask, bounds: Rect? = null) {
+        // _TaskWidgetState._stopHorizontalScrollForLaunch freezes the tapped frame.
+        carouselAnimation.value?.cancel()
+        carouselAnimation.value = null
         home.recentsKeyboard.cancel()
         if (splitStage != null && entry.panes.isEmpty() && entry.id >= 0) {
             if (entry.dockable && home.splitScreen.start(entry.id, first = splitStage.position == 0)) {
@@ -341,10 +366,14 @@ private fun ComponentActivity.OverviewContent(
     }
     fun protect(entry: RecentTask) {
         scope.launch {
-            val result = runCatching { repository.protect(entry, !entry.locked(state)) }.getOrDefault(false)
+            val result = runCatching { repository.protect(entry, !entry.locked(state), tasks.orEmpty()) }.getOrDefault(false)
             if (!result) home.toast(R.string.permission_required)
             tasks = repository.tasks(source)
         }
+    }
+    fun details(entry: RecentTask) {
+        carouselAnimation.value?.cancel()
+        if (!repository.showDetails(entry)) home.toast(R.string.not_available)
     }
     BackHandler(enabled = visible) {
         val running = tasks?.firstOrNull { it.contains(source) }
@@ -385,8 +414,9 @@ private fun ComponentActivity.OverviewContent(
         val pad = if (tablet) remember(width, height, density, statusBar, navigationBar, entries.size == 1) {
             PadTaskGrid(width, height, density.density, statusBar, navigationBar, entries.size == 1)
         } else null
-        val layout = remember(style, constraints, density, navigation.buttons, pad, tune) {
-            RecentLayout(style, width, height, density.density, navigation.buttons, pad, tune)
+        val waterfall = !isInMultiWindowMode && state.enabled(Preference.LEGACY_WATERFALL)
+        val layout = remember(style, constraints, density, navigation.buttons, pad, tune, waterfall) {
+            RecentLayout(style, width, height, density.density, navigation.buttons, pad, tune, waterfall)
         }
         val radius = remember(home, LocalConfiguration.current, layout, tune.cardRadiusDp, density) {
             when {
@@ -428,9 +458,13 @@ private fun ComponentActivity.OverviewContent(
             val amount = if (drag == null) progress() else 1f
             val clamped = amount.coerceIn(0f, 1f)
             val dock = host.dock
+            // Prepare snapshots offscreen until the app gesture actually enters overview.
+            if (!visible && drag?.fromHome == false && !drag.held) {
+                alpha = 0f
+                return@graphicsLayer
+            }
             if (layout.iosDeck) {
-                val waitingForHold = !visible && drag?.fromHome == false && !drag.held
-                alpha = if (waitingForHold) 0f else 1f - (selected?.progress?.value ?: 0f)
+                alpha = 1f - (selected?.progress?.value ?: 0f)
                 return@graphicsLayer
             }
             val opacity = clamped * (1f - home.transitions.motion.taskExpansion) * if (dock?.selected != null) 0f else 1f
@@ -439,7 +473,8 @@ private fun ComponentActivity.OverviewContent(
             scaleX = (baseScale + (1f - baseScale) * amount).coerceAtLeast(.01f)
             scaleY = scaleX
         }
-        val cardHeight = pageHeight * layout.scale
+        val inset = layout.waterfallInset(entries.size)
+        val fillStiffness = RecentLayout.FILL_STIFFNESS / (durationScale * durationScale)
         val lifts = if (layout.iosDeck) remember(layout) { mutableStateMapOf<Int, Float>() } else null
         val onDragProgress: (Int, Float) -> Unit = { id, fraction ->
             draggedCard = when {
@@ -448,6 +483,7 @@ private fun ComponentActivity.OverviewContent(
                 else -> draggedCard
             }
         }
+        val sourcePosition = remember(generation, source) { arrayOfNulls<LayoutCoordinates>(1) }
         val drawTask: @Composable (RecentTask, Int, Modifier, () -> Float) -> Unit = { entry, index, modifier, depth ->
             val locked = entry.locked(state)
             val neighborFade = {
@@ -455,7 +491,9 @@ private fun ComponentActivity.OverviewContent(
                 if (active == null || active.first == entry.id) 1f
                 else (1f - active.second * 2f).coerceIn(0f, 1f)
             }
-            val cleaningModifier = if (!cleaning || locked) modifier else modifier.graphicsLayer {
+            val cleaningModifier = if (entry.contains(source)) {
+                modifier.onPlaced { sourcePosition[0] = it }
+            } else if (!cleaning || entry.id !in leaving) modifier else modifier.graphicsLayer {
                 val t = cleanProgress.value.coerceIn(0f, 1f)
                 if (vertical) {
                     translationY = -t * size.height * .22f
@@ -471,12 +509,17 @@ private fun ComponentActivity.OverviewContent(
                 }
                 alpha *= (1f - t).coerceIn(0f, 1f)
             }
+            val targetHeight = layout.previewHeight(index, entries.size)
+            val previewHeight = if (inset == 0f) targetHeight else animateFloatAsState(
+                targetHeight, spring(RecentLayout.FILL_DAMPING, fillStiffness), label = "Waterfall crop",
+            ).value
+            val cardHeight = with(density) { previewHeight.toDp() }
             TaskCard(repository, entry, index, locked, entry.blurred(blurred), cardHeight,
                 if (selected?.task?.id == entry.id) cleaningModifier.graphicsLayer { alpha = 0f } else cleaningModifier,
-                { open(entry, it) }, {
+                { open(entry, it) }, ::details, {
                     focusTask = null
                     selected = it
-                }, { dismiss(listOf(entry)) },
+                }, scope, { dismiss(entry) },
                 { protect(entry) }, depth, layout, corners, visible && !cleaning,
                 splitStage != null && !entry.dockable, lifts, durationScale, neighborFade, onDragProgress) { departing ->
                 leaving = if (departing) leaving + entry.id else leaving - entry.id
@@ -498,7 +541,7 @@ private fun ComponentActivity.OverviewContent(
         val itemPlacement = remember(durationScale) {
             spring<androidx.compose.ui.unit.IntOffset>(
                 RecentLayout.FILL_DAMPING,
-                RecentLayout.FILL_STIFFNESS / (durationScale * durationScale),
+                fillStiffness,
             )
         }
         val grid = if (vertical || pad != null) rememberLazyGridState() else null
@@ -514,6 +557,34 @@ private fun ComponentActivity.OverviewContent(
                 }
             }
         }
+        // Only consumed scroll moves the thumbnail. Include flings, exclude overscroll.
+        val gridCards = if (grid == null) cards else cards.nestedScroll(remember(host) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    val preview = host.drag ?: return Offset.Zero
+                    if (host.inline && !preview.fromHome) preview.gridOffset += consumed
+                    return Offset.Zero
+                }
+            }
+        })
+        val trial = home.trial
+        if (grid != null && trial != null) {
+            // A new drag can take over a fling without ending the scroll scene.
+            LaunchedEffect(grid, trial) {
+                grid.interactionSource.interactions.collect {
+                    if (it is DragInteraction.Start) trial.stage("grid.drag")
+                }
+            }
+        }
+        if (grid?.isScrollInProgress == true) {
+            DisposableEffect(grid) {
+                val scene = MotionScene.OverviewScroll.start()
+                onDispose { scene.close() }
+            }
+        }
+        if (grid != null && !visible && drag == null) {
+            LaunchedEffect(grid) { grid.stopScroll() }
+        }
         if (grid != null) LaunchedEffect(keyboardFocus?.taskId) {
             val index = entries.indexOfFirst { it.id == keyboardFocus?.taskId }
             if (index >= 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == index }) grid.animateScrollToItem(index)
@@ -521,7 +592,8 @@ private fun ComponentActivity.OverviewContent(
         if (pad != null && grid != null) {
             val cardWidth = with(density) { pad.cardWidth.toDp() }
             LazyHorizontalGrid(
-                rows = GridCells.Fixed(pad.rows), modifier = cards, state = grid, reverseLayout = true,
+                rows = GridCells.Fixed(pad.rows), modifier = gridCards, state = grid, reverseLayout = true,
+                userScrollEnabled = visible && !cleaning,
                 contentPadding = with(density) {
                     PaddingValues(start = pad.start.toDp(), end = pad.end.toDp(),
                         top = pad.top.toDp(), bottom = pad.bottom.toDp())
@@ -541,18 +613,37 @@ private fun ComponentActivity.OverviewContent(
             }
         } else if (grid != null) {
             val gap = with(density) { layout.gap.toDp() }
-            val rowGap = with(density) { layout.rowGap.toDp() }
-            LazyVerticalGrid(GridCells.Fixed(layout.columns), modifier = cards, state = grid,
+            val start = layout.gridStart(entries.size)
+            val edge = with(density) { start.toDp() }
+            val columns = if (entries.size == 1) 1 else layout.columns
+            // Advance the next row to the short card's bottom. The other lanes
+            // reserve that inset above each card, restoring the normal row stride.
+            val rowGap = with(density) { (layout.rowGap - inset).toDp() }
+            LazyVerticalGrid(GridCells.Fixed(columns), modifier = gridCards, state = grid,
+                userScrollEnabled = visible && !cleaning,
                 contentPadding = PaddingValues(
-                    start = gap,
-                    end = gap,
+                    start = edge,
+                    end = edge,
                     top = with(density) { layout.top(entries.size).toDp() },
                     bottom = with(density) { layout.bottom(entries.size).toDp() },
                 ),
                 horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalArrangement = Arrangement.spacedBy(rowGap)) {
                 itemsIndexed(entries, key = { _, entry -> entry.id }) { index, entry ->
-                    val base = Modifier.fillMaxWidth().animateItem(fadeInSpec = itemFadeIn, placementSpec = itemPlacement)
+                    val item = Modifier.fillMaxWidth().animateItem(fadeInSpec = itemFadeIn, placementSpec = itemPlacement)
+                    val base = if (inset == 0f) item else {
+                        // animateItem moves the row. Animate the lane change with the same spring.
+                        val target = layout.laneInset(index, entries.size)
+                        val offset by animateFloatAsState(
+                            target, spring(RecentLayout.FILL_DAMPING, fillStiffness), label = "Waterfall lane",
+                        )
+                        item.layout { measurable, constraints ->
+                            val card = measurable.measure(constraints)
+                            layout(card.width, card.height + target.roundToInt()) {
+                                card.place(0, offset.roundToInt())
+                            }
+                        }
+                    }
                     val moving = if (drag == null && index < 6) {
                         // Stock _TaskWidgetState._enterSpringDescription: damping=0.86, response=0.35s.
                         base.graphicsLayer {
@@ -561,26 +652,22 @@ private fun ComponentActivity.OverviewContent(
                         }
                     } else if (drag == null) base else base.graphicsLayer {
                         val column = index % layout.columns
-                        val row = index / layout.columns
-                        val origin = layout.gap + column * (layout.cardWidth + layout.gap) + layout.cardWidth / 2
+                        val origin = start + column * (layout.cardWidth + layout.gap) + layout.cardWidth / 2
                         val centerX = if (rtl) layout.width - origin else origin
-                        val itemHeight = layout.cardHeight + layout.header
-                        val centerY = layout.top(entries.size) + row * (itemHeight + layout.rowGap) + itemHeight / 2
+                        val centerY = layout.verticalCenterY(index, entries.size)
                         enterOverview(layout, drag, index, rtl, centerX, centerY)
                     }
                     drawTask(entry, index, moving) { 0f }
                 }
             }
         } else {
-            val standalonePage = remember(generation, layout.stack, layout.vertical, layout.iosDeck, tune.centerFirst) {
-                layout.firstPage(false, entries.size)
+            // A cold launcher may receive UP before the task query completes. Choose the
+            // page from the loaded list and retain it through removals and the exit fade.
+            val startPage = remember(generation, layout, source, tune.centerFirst) {
+                layout.firstPage(embedded && source == null, entries.size)
             }
-            val initialPage = when {
-                !embedded -> standalonePage
-                visible || iosPhone && drag == null -> host.initialPage
-                else -> 0
-            }
-            RecentCarousel(entries, layout, initialPage, keyboardFocus?.taskId ?: focusTask, drag, visible && !cleaning,
+            val initialPage = if (embedded && !visible && drag != null) 0 else startPage
+            RecentCarousel(entries, layout, initialPage, keyboardFocus?.taskId ?: focusTask, drag, visible && !cleaning, carouselAnimation,
                 home, embedded && selected == null, corners.radius, leaving, durationScale, cards, progress, lifts,
                 onScrollTick = { home.haptics.playScroll(hostView, tune.scrollHaptic) },
                 content = drawTask)
@@ -592,21 +679,42 @@ private fun ComponentActivity.OverviewContent(
             val clear: () -> Unit = {
                 if (!cleaning) {
                     home.haptics.play(HomeHaptics.Effect.CLEAR)
-                    val targets = entries.filterNot { it.locked(state) }
-                    if (targets.isNotEmpty()) {
-                        val targetIds = targets.mapTo(mutableSetOf()) { it.id }
+                    val plan = OneKeyClean(entries, source, state.entries(Preference.PROTECTED), packageName)
+                    if (plan.taskIds.isNotEmpty()) {
+                        val sourceVisible = sourcePosition[0]?.takeIf { it.isAttached }?.let {
+                            !it.findRootCoordinates().localBoundingBoxOf(it).isEmpty
+                        } == true
+                        val targetIds = plan.targets.mapTo(mutableSetOf()) { it.id }
                         cleaning = true
                         draggedCard = null
                         leaving = leaving + targetIds
                         scope.launch {
+                            val scene = MotionScene.ClearTasks.start()
                             try {
+                                val cleanup = async(Dispatchers.IO) {
+                                    repository.clearAll(plan, splitStage != null)
+                                }
                                 cleanProgress.snapTo(0f)
                                 cleanProgress.animateTo(
                                     1f,
                                     spring(.87f, 540f / (durationScale * durationScale)),
                                 )
-                                dismiss(targets)
+                                cleanup.await()
+                                if (!ownsOverview()) return@launch
+                                // The service queues cleanup and may retain protected or visible tasks.
+                                val remaining = repository.tasks(source)
+                                if (!ownsOverview()) return@launch
+                                tasks = remaining
+                                if (tablet) host.tasksChanged()
+                                // dismissAllTaskViews resumes only the original, still-visible task.
+                                val resume = remaining.firstOrNull { it.contains(source) }
+                                if (splitStage == null && sourceVisible && resume != null) {
+                                    open(resume)
+                                } else if (splitStage == null || remaining.isEmpty()) {
+                                    onFinish()
+                                }
                             } finally {
+                                scene.close()
                                 leaving = leaving - targetIds
                                 cleanProgress.snapTo(0f)
                                 cleaning = false
@@ -678,10 +786,7 @@ private fun ComponentActivity.OverviewContent(
                     TaskAction.WINDOW -> {
                         if (repository.windowed(task)) onFinish() else home.toast(R.string.not_available)
                     }
-                    TaskAction.INFO -> {
-                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${task.packageName}"))
-                        if (!runCatching { startActivity(intent) }.isSuccess) home.toast(R.string.not_available)
-                    }
+                    TaskAction.INFO -> details(task)
                 }
             }
         }
@@ -690,7 +795,8 @@ private fun ComponentActivity.OverviewContent(
 
 @Composable
 private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentTask, index: Int, locked: Boolean, blurred: Boolean, height: Dp, modifier: Modifier,
-    open: (Rect) -> Unit, options: (SelectedTask) -> Unit, dismiss: suspend () -> Boolean, lock: () -> Unit,
+    open: (Rect) -> Unit, details: (RecentTask) -> Unit, options: (SelectedTask) -> Unit,
+    overviewScope: CoroutineScope, dismiss: suspend () -> Boolean, lock: () -> Unit,
     depth: () -> Float, layout: RecentLayout, corners: TaskCorners, interactive: Boolean,
     unsupported: Boolean, lifts: MutableMap<Int, Float>?, durationScale: Float, neighborHeaderAlpha: () -> Float,
     onDragProgress: (Int, Float) -> Unit, onLeaving: (Boolean) -> Unit) {
@@ -699,8 +805,8 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
     val motion = home.overviewMotion
     val running = task.contains(motion.drag?.taskId)
     val capture = running && motion.inline
-    var preview by remember(repository, task.id, task.panes) { mutableStateOf(repository.cachedSnapshot(task)) }
-    LaunchedEffect(repository, task.id, task.panes, running, capture) {
+    var preview by remember(repository, task.id, task.panes, task.windowingMode) { mutableStateOf(repository.cachedSnapshot(task)) }
+    LaunchedEffect(repository, task.id, task.panes, task.windowingMode, running, capture) {
         if (capture || !running && preview == null) {
             repository.snapshot(task, captureRunning = capture)?.let { preview = it }
         }
@@ -783,7 +889,9 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
         leaving = true
         tracking = false
         if (!iosDeck) onLeaving(true)
-        scope.launch {
+        // Scrolling a departing cell out of the lazy grid must not cancel its dismissal.
+        overviewScope.launch {
+            val scene = MotionScene.DismissTask.start()
             var removed = false
             try {
                 val exit = Animatable(displacement)
@@ -797,6 +905,7 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
                 }
                 removed = dismiss()
             } finally {
+                scene.close()
                 if (!iosDeck) onDragProgress(task.id, 0f)
                 if (!iosDeck) onLeaving(false)
                 if (!removed) {
@@ -831,31 +940,42 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
         if (leaving) return@pointerInput
         var rawOffset = 0f
         var lastMove = 0L
+        // VelocityTracker retains the last moving samples while the finger is stationary.
+        fun releaseSpeed(): Float {
+            if (SystemClock.uptimeMillis() - lastMove > 60L) return 0f
+            val speed = velocity.calculateVelocity()
+            return if (verticalGrid) speed.x else speed.y
+        }
         if (verticalGrid) {
             detectHorizontalDragGestures(
                 onDragStart = { startDrag() },
                 onDragCancel = { restore() },
                 onDragEnd = {
-                    val speed = velocity.calculateVelocity().x
+                    val speed = releaseSpeed()
                     if (abs(displacement) > 60.dp.toPx() && !locked) {
                         glideOut(if (displacement < 0) -size.width.toFloat() else size.width.toFloat(), speed)
                     } else restore(speed)
                 }
             ) { change, amount ->
                 change.consume()
+                lastMove = change.uptimeMillis
                 updateDisplacement(if (locked) amount * .24f else amount, 60.dp.toPx())
                 velocity.addPosition(change.uptimeMillis, Offset(displacement, 0f))
             }
         } else detectVerticalDragGestures(
             onDragStart = {
                 startDrag()
-                rawOffset = displacement
+                rawOffset = when {
+                    !iosDeck -> displacement
+                    displacement > 0f -> iosRubberBandTravel(displacement, layout.cardHeight)
+                    locked -> -iosRubberBandTravel(-displacement, layout.cardHeight)
+                    else -> displacement
+                }
                 lastMove = SystemClock.uptimeMillis()
             },
             onDragCancel = { restore() },
             onDragEnd = {
-                val held = iosDeck && SystemClock.uptimeMillis() - lastMove > 60L
-                val speed = if (held) 0f else velocity.calculateVelocity().y
+                val speed = releaseSpeed()
                 val remove = if (iosDeck) {
                     iosDeckDismisses(-displacement, -speed, killDistance, layout.unit * layout.scale)
                 } else displacement < -68.dp.toPx()
@@ -868,9 +988,9 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
             }
         ) { change, amount ->
             change.consume()
+            lastMove = change.uptimeMillis
             if (iosDeck) {
                 rawOffset += amount
-                lastMove = change.uptimeMillis
                 val offset = when {
                     rawOffset > 0f -> iosRubberBand(rawOffset, layout.cardHeight)
                     locked -> -iosRubberBand(-rawOffset, layout.cardHeight)
@@ -918,8 +1038,13 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
             tablet -> 5.dp
             else -> 6.dp
         }
+        fun Modifier.detailsClick(entry: RecentTask): Modifier {
+            if (!interactive || leaving || tracking) return this
+            return clickable(interactionSource = null, indication = null) { details(entry) }
+        }
+        val header = if (task.panes.isEmpty()) Modifier.detailsClick(task) else Modifier
         Row(
-            Modifier.fillMaxWidth().height(headerHeight)
+            header.fillMaxWidth().height(headerHeight)
                 .padding(start = leading, top = if (iosDeck) headerBottom else 0.dp, bottom = headerBottom)
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.ModulateAlpha
@@ -941,7 +1066,9 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
         ) {
             val iconBlur = { layout.iconBlurDp(depth()) }
             if (task.panes.isEmpty()) TaskHeaderIcon(task, iconBlur, iconSize)
-            else for (pane in task.panes) key(pane.task.id) { TaskHeaderIcon(pane.task, iconBlur, iconSize) }
+            else for (pane in task.panes) key(pane.task.id) {
+                Box(Modifier.detailsClick(pane.task)) { TaskHeaderIcon(pane.task, iconBlur, iconSize) }
+            }
             val fade = Modifier.graphicsLayer { alpha = layout.titleAlpha(depth(), index) }
             if (task.panes.isEmpty()) Text(
                 task.title,
@@ -980,6 +1107,7 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
         val image = Modifier.fillMaxWidth().height(height).onPlaced { coordinatesRef[0] = it }.then(shadow).graphicsLayer {
             alpha = when {
                 home.transitions.motion.openingTask == task.id -> 0f
+                running && motion.drag?.gridWindowMoving == true -> 0f
                 iosDeck && running -> (((motion.drag?.settling ?: 1f) - .92f) * 12.5f).coerceIn(0f, 1f)
                 else -> 1f
             }
@@ -1018,12 +1146,12 @@ private fun ComponentActivity.TaskCard(repository: TaskRepository, task: RecentT
         val blurAmount = { layout.cardBlurProgress(depth()) * 12f }
         if (unsupported) {
             Box(actions.then(focus), contentAlignment = Alignment.TopCenter) {
-                TaskImage(task, preview, blurred, corners, Modifier.fillMaxSize(), depth, dimAmount, blurEnabled, blurAmount)
+                TaskImage(task, preview, blurred, corners, Modifier.fillMaxSize(), depth, dimAmount, blurEnabled, blurAmount, iosDeck)
                 Text(stringResource(R.string.task_no_split), color = Color.White, fontSize = 12.sp,
                     modifier = Modifier.padding(8.dp).background(Color.Black.copy(.32f), ContinuousCapsule)
                         .padding(horizontal = 10.dp, vertical = 7.dp))
             }
-        } else TaskImage(task, preview, blurred, corners, actions.then(focus), depth, dimAmount, blurEnabled, blurAmount)
+        } else TaskImage(task, preview, blurred, corners, actions.then(focus), depth, dimAmount, blurEnabled, blurAmount, iosDeck)
     }
 }
 
@@ -1212,9 +1340,9 @@ half4 main(float2 p) {
 
 // TaskThumbnail rotates an old snapshot into the current display orientation
 // before cropping. Keep the hardware bitmap intact across orientation changes.
-private fun TaskPreview.shader(size: Size, displayRotation: Int): BitmapShader {
+private fun TaskPreview.shader(size: Size, displayRotation: Int, upright: Boolean = false): BitmapShader {
     val landscape = size.width > size.height
-    val turn = if (rotation == null || landscape == (bitmap.width > bitmap.height)) 0 else {
+    val turn = if (freeform || upright || rotation == null || landscape == (bitmap.width > bitmap.height)) 0 else {
         val delta = (rotation - displayRotation) and 3
         when (delta) {
             1 -> 90
@@ -1240,11 +1368,24 @@ private fun TaskPreview.shader(size: Size, displayRotation: Int): BitmapShader {
 }
 
 @Composable
-internal fun TaskPreviewImage(frame: TaskPreview, title: String?, blurred: Boolean) {
+internal fun TaskPreviewImage(frame: TaskPreview, title: String?, blurred: Boolean, upright: Boolean = false) {
     val rotation = LocalOverviewRotation.current?.rootRotation ?: LocalView.current.display?.rotation ?: 0
     val content = Modifier.fillMaxSize().semantics { if (title != null) contentDescription = title }
-    Spacer(content.homeBlur(if (blurred) 34.dp else 0.dp).drawWithCache {
-        val fill = ShaderBrush(frame.shader(size, rotation))
+    val image = if (frame.freeform) {
+        content.layout { measurable, constraints ->
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            val bitmap = frame.bitmap
+            val scale = smallWindowScale(width, height, bitmap.width, bitmap.height)
+            val child = measurable.measure(Constraints.fixed(
+                (bitmap.width * scale).roundToInt().coerceAtLeast(1),
+                (bitmap.height * scale).roundToInt().coerceAtLeast(1),
+            ))
+            layout(width, height) { child.place((width - child.width) / 2, (height - child.height) / 2) }
+        }.clip(WindowCorners(with(LocalDensity.current) { 18.dp.toPx() }).shape())
+    } else content
+    Spacer(image.homeBlur(if (blurred) 34.dp else 0.dp).drawWithCache {
+        val fill = ShaderBrush(frame.shader(size, rotation, upright))
         onDrawBehind { drawRect(fill) }
     })
 }
@@ -1256,10 +1397,11 @@ internal fun TaskImage(
     dimAmount: () -> Float = { .5f * ((-depth() - .23f) * 2.5f).coerceIn(0f, 1f) },
     progressiveBlur: Boolean = false,
     blurRadiusDp: () -> Float = { 0f },
+    iosDeck: Boolean = false,
 ) {
     val background = if (isHomeDarkTheme()) Color(0xFF26262A) else Color(0xFFF7F7F8)
     val surface = if (frame != null) modifier.semantics { contentDescription = task.title } else modifier
-    if (frame != null && !blurred) {
+    if (frame != null && !blurred && !frame.freeform) {
         val rotation = LocalOverviewRotation.current?.rootRotation ?: LocalView.current.display?.rotation ?: 0
         if (progressiveBlur) {
             Box(surface.clip(WindowCorners(corners.radius).shape()).background(background)) {
@@ -1290,14 +1432,21 @@ internal fun TaskImage(
         })
         return
     }
+    val backdrop = when {
+        frame?.freeform != true -> Modifier.background(background)
+        !iosDeck -> Modifier.background(Color(0x33FFFFFF))
+        LocalWorkspaceMaterial.current.enabled -> remember { Modifier.iosFreeformBackdrop() }
+        else -> Modifier.background(background)
+    }
     Box(surface.clip(WindowCorners(corners.radius).shape()).drawWithContent {
         drawContent()
         val amount = dimAmount()
         if (amount > 0f) drawRect(Color.Black.copy(alpha = amount))
-    }.background(background), contentAlignment = Alignment.Center) {
+    }.then(backdrop), contentAlignment = Alignment.Center) {
         val innerBlur = if (progressiveBlur && !blurred) Modifier.graphicsLayer { setHomeBlur(blurRadiusDp()) } else Modifier
         if (frame != null) {
-            TaskPreviewImage(frame, null, blurred = true)
+            TaskPreviewImage(frame, null, blurred)
+            if (!blurred) return@Box
             // Stock task_view_blur_icon.png is 109x114 px at 3x (~36.3x38 dp).
             val shield = Modifier.size(36.33.dp, 38.dp)
             Illustration("recents/task_view_blur_icon.png", shield) {

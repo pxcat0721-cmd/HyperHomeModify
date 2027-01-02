@@ -1,6 +1,7 @@
 package com.miui.home.recents
 
 import android.app.Service
+import android.content.Context
 import android.os.Binder
 import android.os.IBinder
 import android.os.Looper
@@ -10,10 +11,10 @@ import android.view.MotionEvent
 import com.miui.home.home
 import java.lang.reflect.Proxy
 
-internal fun listenToMotion(service: Service, channel: Any, receive: (MotionEvent) -> Boolean): Any {
+internal fun listenToMotion(context: Context, channel: Any, receive: (MotionEvent) -> Boolean): Any {
     val type = Class.forName("android.view.BatchedInputEventReceiver\$SimpleBatchedInputEventReceiver")
     val listener = Class.forName(type.name + "\$InputEventListener")
-    val handler = Proxy.newProxyInstance(service.classLoader, arrayOf(listener)) { proxy, method, arguments ->
+    val handler = Proxy.newProxyInstance(context.classLoader, arrayOf(listener)) { proxy, method, arguments ->
         when (method.name) {
             "onInputEvent" -> (arguments?.firstOrNull() as? MotionEvent)?.let(receive) ?: false
             "hashCode" -> System.identityHashCode(proxy)

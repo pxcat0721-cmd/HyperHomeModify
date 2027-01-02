@@ -1,11 +1,14 @@
 package com.miui.home.recents
 
+import com.miui.home.MotionScene
+
 import android.animation.ValueAnimator
 import android.graphics.Rect
 import android.graphics.RectF
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -33,6 +36,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+// Keep the focused task in the same slot when a more recent card disappears.
+// The page and all placement springs share this origin, including during a failed dismissal.
+internal fun stackOriginShift(previous: List<Int>, current: List<Int>, page: Float): Int {
+    if (previous.isEmpty() || current.isEmpty()) return 0
+    val focus = page.roundToInt().coerceIn(previous.indices)
+    val next = current.indexOf(previous[focus])
+    if (next >= 0) return focus - next
+    return previous.take(focus).count { it !in current }
+}
+
+private class StackOrigin {
+    var ids: List<Int> = emptyList()
+    var offset = 0f
+}
+
 @Composable
 internal fun RecentCarousel(
     entries: List<RecentTask>,
@@ -41,6 +59,7 @@ internal fun RecentCarousel(
     focusTask: Int?,
     drag: OverviewDrag?,
     interactive: Boolean,
+    carouselAnimation: MutableState<Job?>,
     home: HomeApplication,
     allowDeckHome: Boolean,
     radius: Float,
@@ -63,12 +82,48 @@ internal fun RecentCarousel(
     val scope = rememberCoroutineScope()
     val host = home.overviewMotion
     val windows = home.transitions.motion
-    var animation by remember { mutableStateOf<Job?>(null) }
-    var page by remember(initialPage, layout) {
+    var animation by carouselAnimation
+    val scroll = remember(initialPage, layout) {
         mutableFloatStateOf(layout.pageForIndex(initialPage.coerceIn(0, entries.lastIndex), entries.size))
     }
+    val anchor = remember(scroll) { StackOrigin() }
+    val anchored = stack && !layout.iosDeck
+    val ids = remember(entries, layout) { if (layout.iosDeck) entries.map { it.id } else emptyList() }
+    val active = remember(entries, leaving, layout) {
+        if (anchored) entries.filterNot { it.id in leaving }.map { it.id } else ids
+    }
+    val origin = remember(anchor, active) {
+        // Draw new indices and the matching page in the same composition. A
+        // post-frame scroll correction exposes the old page for one frame.
+        val previous = scroll.floatValue - anchor.offset
+        when {
+            anchored -> anchor.offset + stackOriginShift(anchor.ids, active, previous)
+            layout.iosDeck && active.size < anchor.ids.size ->
+                scroll.floatValue - layout.pageAfterDeckRemoval(previous, anchor.ids, active)
+            else -> anchor.offset
+        }
+    }
+    SideEffect {
+        if (layout.iosDeck && active.size < anchor.ids.size) animation?.cancel()
+        anchor.ids = active
+        anchor.offset = origin
+    }
+    val lastPage = (entries.count { it.id !in leaving } - 1).coerceAtLeast(0)
+    val page by remember(scroll, origin) { derivedStateOf { scroll.floatValue - origin } }
+    // Rebase touch coordinates immediately, but let the stack's edge perspective
+    // settle together with the card springs instead of snapping to page zero.
+    val displayedOrigin = if (anchored) animateFloatAsState(
+        origin, fillSpring, visibilityThreshold = .001f, label = "Stack origin",
+    ) else null
+    fun cardDepth(rank: Float): Float {
+        val adjustment = if (displayedOrigin == null) 0f else origin - displayedOrigin.value
+        return layout.depth(rank + adjustment, page + adjustment, lastPage + 1)
+    }
+    fun scrollTo(value: Float) {
+        scroll.floatValue = value + origin
+    }
     val swipe = if (layout.iosDeck) host.deckHome else null
-    val returningHome = layout.iosDeck && !interactive && drag == null && swipe == null
+    val returningHome = !interactive && drag == null && swipe == null && host.exitingToHome
     if (returningHome) {
         LaunchedEffect(Unit) { animation?.cancel() }
     }
@@ -77,7 +132,7 @@ internal fun RecentCarousel(
         val index = entries.indexOfFirst { it.id == focusTask }
         if (index >= 0) {
             animation?.cancel()
-            page = layout.pageForIndex(index, entries.size)
+            scrollTo(layout.pageForIndex(index, entries.size))
         }
     }
     val slots = remember(entries, leaving) {
@@ -88,8 +143,6 @@ internal fun RecentCarousel(
             rank
         }
     }
-    val lastPage = (entries.count { it.id !in leaving } - 1).coerceAtLeast(0)
-    val ids = remember(entries, lifts != null) { if (lifts != null) entries.map { it.id } else emptyList() }
     if (layout.iosDeck && allowDeckHome && interactive && drag == null && leaving.isEmpty()) {
         DisposableEffect(layout, ids, direction, radius) {
             val start = { downX: Float ->
@@ -112,26 +165,23 @@ internal fun RecentCarousel(
             }
         }
     }
-    var previousIds by remember(layout, initialPage) { mutableStateOf(ids) }
-    LaunchedEffect(lastPage, ids, fillSpring) {
-        if (layout.iosDeck && ids.size < previousIds.size) {
-            animation?.cancel()
-            val removed = previousIds.indexOfFirst { it !in ids }
-            page = layout.pageAfterDeckRemoval(page, removed, previousIds.size).coerceAtMost(lastPage.toFloat())
-        } else if (page > lastPage) {
+    DisposableEffect(scroll, origin) {
+        onDispose { if (anchored) animation?.cancel() }
+    }
+    LaunchedEffect(lastPage, ids, fillSpring, origin) {
+        if (page > lastPage) {
             animation?.cancel()
             animation = scope.launch {
-                animate(page, lastPage.toFloat(), animationSpec = fillSpring) { value, _ -> page = value }
+                animate(page, lastPage.toFloat(), animationSpec = fillSpring) { value, _ -> scrollTo(value) }
             }
         }
-        previousIds = ids
     }
 
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val cardWidth = maxWidth * layout.scale
         // Keep one full off-screen card on both sides so a drag never exposes
         // a new snapshot before its image has been fetched.
-        val range by remember(entries.size, layout, initialPage, interactive, leaving, drag, swipe) {
+        val range by remember(entries.size, layout, initialPage, interactive, returningHome, leaving, drag, swipe, origin) {
             derivedStateOf {
                 val first = (page.toInt() - 2).coerceAtLeast(0)
                 val neighbors = interactive || returningHome || swipe != null || leaving.isNotEmpty() || (drag?.neighborOpacity ?: 0f) > .1f
@@ -145,13 +195,14 @@ internal fun RecentCarousel(
         fun setScrollPage(next: Float) {
             val prevSlot = page.roundToInt().coerceIn(0, lastPage)
             val nextSlot = next.roundToInt().coerceIn(0, lastPage)
-            page = next
+            scrollTo(next)
             if (!layout.iosDeck && prevSlot != nextSlot && lastPage > 0) scrollTick()
         }
-        val gestures = if (!interactive || swipe != null) area else area.pointerInput(layout, lastPage, rtl) {
+        val gestures = if (!interactive || swipe != null) area else area.pointerInput(layout, lastPage, rtl, origin) {
             fun position(x: Float) = if (rtl) layout.width - x else x
             fun settle(velocity: Float, travel: Float) {
                 val fling = RecentFling(layout, page, velocity, lastPage, travel)
+                val scene = MotionScene.OverviewScroll.start()
                 animation = scope.launch {
                     if (fling.duration > 0f) {
                         val duration = (fling.duration * 1000).roundToInt().coerceAtLeast(1)
@@ -159,27 +210,30 @@ internal fun RecentCarousel(
                             setScrollPage(fling.position(t))
                         }
                     } else if (layout.iosDeck) {
-                        page = fling.target
+                        scrollTo(fling.target)
                     } else if (fling.target != page) {
                         animate(page, fling.target, fling.velocity, spring(1f, 246.74f)) { value, _ ->
                             setScrollPage(value)
                         }
                     }
-                }
+                }.also { job -> job.invokeOnCompletion { scene.close() } }
             }
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                val interrupted = layout.iosDeck && animation?.isActive == true
-                if (interrupted) animation?.cancel()
+                // Stop at the touched position, before the pointer crosses horizontal slop.
+                val interrupted = animation?.takeIf { it.isActive }
+                interrupted?.cancel()
                 val tracker = VelocityTracker()
                 tracker.addPosition(down.uptimeMillis, down.position)
                 val first = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                 if (first == null) {
-                    if (interrupted && animation?.isActive != true) settle(0f, 0f)
+                    // A child click can claim UP before the carousel sees it.
+                    if (interrupted != null && animation === interrupted) settle(0f, 0f)
                     return@awaitEachGesture
                 }
                 animation?.cancel()
                 host.takeCards()
+                home.trial?.stage("carousel.drag")
                 val start = page
                 val downX = position(down.position.x)
                 val deckDrag = if (layout.iosDeck) IosDeckDrag(
@@ -190,17 +244,22 @@ internal fun RecentCarousel(
                 var lastTime = first.uptimeMillis
                 tracker.addPosition(first.uptimeMillis, first.position)
                 setScrollPage(track(position(first.position.x), first.uptimeMillis))
-                val released = horizontalDrag(first.id) { change ->
-                    lastTime = change.uptimeMillis
-                    tracker.addPosition(lastTime, change.position)
-                    setScrollPage(track(position(change.position.x), lastTime))
-                    change.consume()
+                val scene = MotionScene.OverviewScroll.start()
+                try {
+                    val released = horizontalDrag(first.id) { change ->
+                        lastTime = change.uptimeMillis
+                        tracker.addPosition(lastTime, change.position)
+                        setScrollPage(track(position(change.position.x), lastTime))
+                        change.consume()
+                    }
+                    val upTime = currentEvent.changes.first().uptimeMillis
+                    val fingerSpeed = if (released && upTime - lastTime < 60) tracker.calculateVelocity().x * direction else 0f
+                    val velocity = deckDrag?.releaseSpeed(fingerSpeed, upTime) ?: fingerSpeed
+                    val travel = if (released && velocity == 0f && deckDrag != null) deckDrag.direction else velocity
+                    settle(velocity, travel)
+                } finally {
+                    scene.close()
                 }
-                val upTime = currentEvent.changes.first().uptimeMillis
-                val fingerSpeed = if (released && upTime - lastTime < 60) tracker.calculateVelocity().x * direction else 0f
-                val velocity = deckDrag?.releaseSpeed(fingerSpeed, upTime) ?: fingerSpeed
-                val travel = if (released && velocity == 0f && deckDrag != null) deckDrag.direction else velocity
-                settle(velocity, travel)
             }
         }
         val deck = if (layout.iosDeck && drag == null && swipe == null) Modifier.graphicsLayer {
@@ -224,13 +283,13 @@ internal fun RecentCarousel(
                     }
                     SideEffect { wasVisible.value = show }
                     if (show) {
-                        val targetSlot = slots[index].toFloat()
+                        val targetSlot = slots[index].toFloat() + origin
                         val frozenRank = remember { mutableFloatStateOf(targetSlot) }
                         if (!isLeaving) frozenRank.floatValue = targetSlot
                         val targetRank = frozenRank.floatValue
                         val enteringAfterRemoval = !layout.iosDeck && !isLeaving && leaving.isNotEmpty() && index > slots[index]
                         val maxStart = if (stack) 4f else 2f
-                        val startRank = if (enteringAfterRemoval) minOf(index.toFloat(), page + maxStart) else targetRank
+                        val startRank = if (enteringAfterRemoval) origin + minOf(index.toFloat(), page + maxStart) else targetRank
                         val placement = if (layout.iosDeck) null else remember { Animatable(startRank) }
                         val enterAlpha = if (layout.iosDeck) null else remember { Animatable(if (enteringAfterRemoval) 0f else 1f) }
                         if (placement != null) {
@@ -245,17 +304,9 @@ internal fun RecentCarousel(
                                 if (enterAlpha.value < 1f) enterAlpha.animateTo(1f, fillSpring)
                             }
                         }
-                        val shiftBy = if (lifts != null) remember(ids, index, lifts, initialPage, layout) {
+                        val deckPlacement = if (lifts != null) remember(ids, index, lifts, initialPage, layout, origin) {
                             derivedStateOf {
-                                var delta = 0f
-                                lifts.forEach { (id, fraction) ->
-                                    val removed = ids.indexOf(id)
-                                    if (removed >= 0 && removed != index) {
-                                        val next = layout.pageAfterDeckRemoval(page, removed, ids.size)
-                                        delta += (page - next - if (removed < index) 1f else 0f) * fraction
-                                    }
-                                }
-                                delta
+                                if (lifts.isEmpty()) null else layout.deckPlacement(index, page, ids, lifts)
                             }
                         } else null
                         val moving = swipe?.cards?.firstOrNull { it.index == index }
@@ -272,17 +323,17 @@ internal fun RecentCarousel(
                                 }
                                 return@graphicsLayer
                             }
-                            val rank = placement?.value ?: index.toFloat()
-                            val delta = shiftBy?.value ?: 0f
-                            val depth = layout.depth(rank + delta, page, lastPage + 1)
-                            val shift = if (delta == 0f) layout.shift(rank, page, depth, lastPage + 1)
-                                else layout.interpolatedDeckShift(rank, page, delta, lastPage + 1)
+                            val rank = placement?.value?.minus(origin) ?: index.toFloat()
+                            val adjusted = deckPlacement?.value
+                            val depth = adjusted?.depth ?: cardDepth(rank)
+                            val shift = adjusted?.shift ?: layout.shift(rank, page, depth, lastPage + 1)
                             translationX = shift * direction
                             scaleX = layout.magnification(depth)
                             scaleY = scaleX
                             translationY = layout.centerY - layout.height / 2 -
                                 if (layout.iosDeck) layout.header * scaleY / 2f else 0f
                             alpha = layout.cardAlpha(index, depth) * (enterAlpha?.value ?: 1f)
+                            // Scaling or translating the group can reveal an offscreen preload.
                             if (returningHome && !layout.deckCardVisible(shift, scaleX, alpha)) {
                                 alpha = 0f
                                 return@graphicsLayer
@@ -307,9 +358,9 @@ internal fun RecentCarousel(
                             }
                         }) {
                             content(task, index, Modifier.fillMaxWidth()) {
-                                val rank = placement?.value ?: index.toFloat()
+                                val rank = placement?.value?.minus(origin) ?: index.toFloat()
                                 val settling = drag?.settling?.coerceIn(0f, 1f) ?: 1f
-                                layout.depth(rank + (shiftBy?.value ?: 0f), page, lastPage + 1) * settling
+                                (deckPlacement?.value?.depth ?: cardDepth(rank)) * settling
                             }
                         }
                     }

@@ -436,7 +436,6 @@ class AssistantWidgets(private val launcher: Launcher) {
             .putExtra("mamlSize", data.getLong("maml_mtz_file_size", 0L))
             .putExtra("mamlFlag", data.getInt("maml_flag", 0))
             .putExtra("mamlPriceCent", price)
-            .putExtra("open_home.requiresRights", rights != null)
             .putExtra("ver", data.getInt("widget_app_version"))
             .putExtra("verName", data.getString("widget_package_version_name"))
             .putExtra("status", data.getInt("widget_status", 1))

@@ -5,6 +5,7 @@ import android.graphics.RuntimeShader
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -86,6 +87,22 @@ import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 private const val REPOSITORY = "https://github.com/NEORUAA/OpenMiuiHome"
 
+@Composable
+internal fun Modifier.benchmarkEntry(): Modifier {
+    if (BuildConfig.BUILD_TYPE != "benchmark") return this
+    val context = LocalContext.current
+    val taps = remember { ArrayDeque<Long>() }
+    return clickable(interactionSource = null, indication = null) {
+        val time = SystemClock.uptimeMillis()
+        while (taps.isNotEmpty() && time - taps.first() > 3000) taps.removeFirst()
+        taps.addLast(time)
+        if (taps.size == 7) {
+            taps.clear()
+            context.startActivity(android.content.Intent().setClassName(context, "com.miui.home.benchmark.BenchmarkActivity"))
+        }
+    }
+}
+
 @OptIn(ExperimentalScrollBarApi::class)
 @Composable
 internal fun AboutPage(tablet: Boolean, back: () -> Unit, open: (String) -> Unit) {
@@ -160,6 +177,7 @@ internal fun AboutPage(tablet: Boolean, back: () -> Unit, open: (String) -> Unit
             ) {
                 item {
                     Spacer(Modifier.fillMaxWidth().height(with(density) { headerHeight.toDp() } + gap)
+                        .benchmarkEntry()
                         .semantics { contentDescription = description })
                 }
                 item {

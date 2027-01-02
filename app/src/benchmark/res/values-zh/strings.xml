@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bench_benchmark">性能基准测试</string>
+    <string name="bench_suite">测试套件</string>
+    <string name="bench_both">两套主题</string>
+    <string name="bench_smoke">快速检查</string>
+    <string name="bench_pr">PR 回归</string>
+    <string name="bench_interrupt">打断与并行</string>
+    <string name="bench_full">全部自动化场景</string>
+    <string name="bench_energy">功耗</string>
+    <string name="bench_stability">20 分钟稳定性</string>
+    <string name="bench_confirm">复测单一场景</string>
+    <string name="bench_route">测试场景</string>
+    <string name="bench_probe">检查设备能力</string>
+    <string name="bench_start">开始测试</string>
+    <string name="bench_hint">测试时触摸屏幕可暂停。系统会临时安装四个测试应用。</string>
+    <string name="bench_paused">测试已暂停</string>
+    <string name="bench_end">结束测试</string>
+    <string name="bench_retry">重测本项</string>
+    <string name="bench_stopping">正在结束测试…</string>
+    <string name="bench_cancelled">测试已结束 · 已完成 %1$d 项</string>
+    <string name="bench_power_hint">开始前请断开充电，每套主题至少需要 28 分钟。</string>
+    <string name="bench_progress">已完成 %1$d / %2$d</string>
+    <string name="bench_last">最近一次报告</string>
+    <string name="bench_share">分享报告</string>
+    <string name="bench_failed">测试中断，请检查 Root 授权和桌面权限</string>
+    <string name="bench_sources">%1$d 项系统服务 · %2$d 个追踪源 · %3$d 个内核事件</string>
+    <string name="bench_summary">%1$d 项 · 通过 %2$d 项 · 观察 %3$d 项</string>
+    <string name="bench_frame">窗口 P95 %1$.2f 毫秒 · 超时 %2$d 帧</string>
+    <string name="bench_power">整机估算功率 %1$.2f W</string>
+    <string name="bench_unavailable">数据不足</string>
+    <string name="bench_attach">桌面未获 Root 授权。请在 90 秒内用电脑执行 omh.py attach 连接本次测试。</string>
+    <string name="bench_system">系统手势与多窗口</string>
+</resources>

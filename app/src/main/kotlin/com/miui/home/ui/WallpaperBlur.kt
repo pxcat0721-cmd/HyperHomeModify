@@ -37,7 +37,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import com.miui.home.BuildConfig
 import com.miui.home.home
 import com.miui.home.launcher.WallpaperPalette
@@ -102,18 +101,24 @@ fun WallpaperBlurLayer(corner: Dp, modifier: Modifier, radiusDp: () -> Float) {
     })
 }
 
-/** Keep static-wallpaper blur inside the same frame as the icons. */
+/** The downsampled layer uses the system wallpaper's display-space pivot. */
 @Composable
-internal fun WallpaperSample(source: LayerBackdrop, radiusDp: () -> Float, underlay: () -> Boolean, zoom: () -> Float) {
+internal fun WallpaperSample(
+    layer: androidx.compose.ui.graphics.layer.GraphicsLayer,
+    radiusDp: () -> Float,
+    pivotY: () -> Float,
+    zoom: () -> Float,
+) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Spacer(Modifier.fillMaxSize(.25f).graphicsLayer {
             val radius = radiusDp()
-            alpha = if (underlay()) 1f else (radius / 4f).coerceIn(0f, 1f)
-            scaleX = if (alpha > 0f) 4f * zoom() else 1f
+            alpha = (radius / 4f).coerceIn(0f, 1f)
+            val scale = if (alpha > 0f) zoom() else 1f
+            translationY = (1f - scale) * (pivotY() - .5f) * size.height * 4f
+            scaleX = 4f * scale
             scaleY = scaleX
             setHomeBlur(radius * .25f)
         }.drawBehind {
-            val layer = source.graphicsLayer
             if (!layer.isReleased && layer.size.width != 0 && layer.size.height != 0) {
                 scale(size.width / layer.size.width, size.height / layer.size.height, Offset.Zero) {
                     drawLayer(layer)
@@ -123,15 +128,14 @@ internal fun WallpaperSample(source: LayerBackdrop, radiusDp: () -> Float, under
     }
 }
 
-internal data class WallpaperImage(val bitmap: ImageBitmap, val staticHome: Boolean)
-
 @Composable
-internal fun wallpaperImage(): ImageBitmap? = wallpaperSample(fullSize = false)?.bitmap
+internal fun wallpaperImage(): ImageBitmap? = wallpaperSample(fullSize = false)
 
 /** A bounded sample for refraction. Live wallpapers stay on the compositor path. */
 @Composable
-internal fun wallpaperSample(fullSize: Boolean): WallpaperImage? {
+internal fun wallpaperSample(fullSize: Boolean): ImageBitmap? {
     val context = LocalContext.current
+    context.home.trial?.let { return it.wallpaper }
     val manager = remember(context) { context.getSystemService(WallpaperManager::class.java) }
     val palette = context.home.wallpaperPalette
     val previewRevision by palette.previewRevision.collectAsStateWithLifecycle()
@@ -145,16 +149,14 @@ internal fun wallpaperSample(fullSize: Boolean): WallpaperImage? {
         manager.addOnColorsChangedListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
         onDispose { manager.removeOnColorsChangedListener(listener) }
     }
-    val image by produceState<WallpaperImage?>(null, context, which, revision, previewRevision, fullSize) {
+    val image by produceState<ImageBitmap?>(null, context, which, revision, previewRevision, fullSize) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 if (manager.wallpaperInfo != null) return@runCatching null
                 // Personalization can update the MIUI image without replacing Android's cropped file.
                 palette.openPreview(which)?.use { file ->
                     val staticHome = fullSize && palette.isStaticImage(which)
-                    decodeWallpaper(file, staticHome)?.let {
-                        return@runCatching WallpaperImage(it, staticHome)
-                    }
+                    decodeWallpaper(file, staticHome)?.let { return@runCatching it }
                 }
                 if (context.checkSelfPermission(android.Manifest.permission.MANAGE_EXTERNAL_STORAGE) !=
                     android.content.pm.PackageManager.PERMISSION_GRANTED &&
@@ -163,7 +165,7 @@ internal fun wallpaperSample(fullSize: Boolean): WallpaperImage? {
                 // Standalone has neither system permission and uses the live backdrop above.
                 @android.annotation.SuppressLint("MissingPermission")
                 val wallpaper = manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)
-                wallpaper?.use { decodeWallpaper(it, false) }?.let { WallpaperImage(it, false) }
+                wallpaper?.use { decodeWallpaper(it, false) }
             }.getOrNull()
         }
     }

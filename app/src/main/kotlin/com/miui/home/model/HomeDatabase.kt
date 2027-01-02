@@ -121,15 +121,24 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
 
     private fun arrangedState(db: SQLiteDatabase, cold: Boolean = false): HomeState? {
         val raw = load(db, normalize = false) ?: return null
-        var arranged = raw.workspace.arrange()
+        val repaired = if (cold) raw.repairImportedFolders() else raw
+        var arranged = repaired.workspace.arrange()
         if (cold) {
-            for (item in raw.workspace.items) if (item.isStack) arranged = arranged.finishStackEdit(item.id)
+            for (item in repaired.workspace.items) if (item.isStack) arranged = arranged.finishStackEdit(item.id)
             arranged = arranged.trimPages()
         }
-        if (arranged == raw.workspace) return raw
-        val normalized = raw.copy(workspace = arranged)
+        val normalized = repaired.copy(workspace = arranged)
+        if (normalized == raw) return raw
         db.writeChanges(raw, normalized)
         return normalized
+    }
+
+    private fun HomeState.repairImportedFolders() = updateLayouts { mode, layout ->
+        if (layout.items.none { it.isFolderPlaceholder }) return@updateLayouts layout
+        val stock = runCatching {
+            stockFile(mode, layout.grid)?.let { readStockRows(it, layout.grid, null) }
+        }.onFailure { Log.w("HomeDatabase", "Cannot recover folder positions for $mode", it) }.getOrNull()
+        layout.removeFolderPlaceholders(stock).trimPages()
     }
 
     private fun load(db: SQLiteDatabase, normalize: Boolean = true): HomeState? {
@@ -187,8 +196,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
         return if (storage.isLauncherTablet()) rotatable ?: normal.takeIf(File::isFile) else normal.takeIf(File::isFile) ?: rotatable
     }
 
-    // Only the first launch reads the original database. Subsequent edits are
-    // kept in the private store, so the stock launcher can still open its file.
+    // Keep all edits in the private store so the stock launcher can still open its file.
     fun initialState(catalog: Catalog): HomeState {
         val stock = storage.getSharedPreferences("launcher_sharedpreference", Context.MODE_PRIVATE).all
         val requested = stock["desktop_cell_count_in_db"]?.toString()?.let(Grid::parse)
@@ -252,7 +260,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                 SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
                     require(DatabaseUtils.queryNumEntries(db, "favorites") in 1..10000)
                     val default = prefs.all["laptop_pref_default_screen"]?.toString()?.toLongOrNull()
-                    readLayout(db, grid, default, normalize = false).laptopAreas(target, rtl)
+                    readLayout(db, grid, default, normalize = false).removeFolderPlaceholders().laptopAreas(target, rtl)
                 }
             }.onFailure { Log.w("HomeDatabase", "Cannot import laptop workspace", it) }.getOrNull()
             if (areas != null) return areas
@@ -273,11 +281,14 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
         return null
     }
 
+    private fun stockFile(mode: String, grid: Grid): File? {
+        if (mode != LAPTOP && mode !in Preference.choices.getValue(Preference.MODE)) return null
+        val root = storage.getDatabasePath("open_home.db").parentFile ?: return null
+        return stockFile(if (mode == "desktop") root else File(root, mode), grid)
+    }
+
     fun stockWidgets(mode: String, grid: Grid, type: Int = ItemType.WIDGET): List<Item> {
-        if (mode != LAPTOP && mode !in Preference.choices.getValue(Preference.MODE)) return emptyList()
-        val root = storage.getDatabasePath("open_home.db").parentFile ?: return emptyList()
-        val directory = if (mode == "desktop") root else File(root, mode)
-        val file = stockFile(directory, grid) ?: return emptyList()
+        val file = stockFile(mode, grid) ?: return emptyList()
         return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
             db.query("favorites", null, "itemType=?", arrayOf(type.toString()), null, null, null).use { rows ->
                 buildList { while (rows.moveToNext()) add(rows.item()) }
@@ -285,17 +296,21 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
         }
     }
 
-    fun readStock(file: File, grid: Grid? = null, home: Long? = null): Workspace {
+    fun readStock(file: File, grid: Grid? = null, home: Long? = null): Workspace =
+        readStockRows(file, grid, home).removeFolderPlaceholders().arrange()
+
+    private fun readStockRows(file: File, grid: Grid?, home: Long?): Workspace {
         return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
             val inferred = grid ?: db.rawQuery(
-                "SELECT max(cellX+spanX), max(cellY+spanY) FROM favorites WHERE container=-100", null
+                "SELECT max(cellX+spanX), max(cellY+spanY) FROM favorites " +
+                    "WHERE container=-100 AND itemType IS NOT $FOLDER_PLACEHOLDER", null
             ).use {
                 check(it.moveToFirst())
                 Grid(it.getInt(0).coerceIn(4, 16), it.getInt(1).coerceIn(5, 24))
             }
             val count = DatabaseUtils.queryNumEntries(db, "favorites")
             require(count in 1..10000)
-            readLayout(db, inferred, home)
+            readLayout(db, inferred, home, normalize = false)
         }
     }
 
@@ -441,13 +456,23 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
         if (before?.preferences != after.preferences || prior?.grid != current.grid ||
             prior.defaultScreen != current.defaultScreen
         ) {
-            delete("options", null, null)
             val values = after.preferences + mapOf(
                 Preference.GRID to current.grid.toString(),
                 DEFAULT_SCREEN to current.defaultScreen.toString()
             )
+            if (before == null) {
+                delete("options", null, null)
+            } else {
+                for (name in before.preferences.keys) {
+                    if (name !in values) delete("options", "name=?", arrayOf(name))
+                }
+            }
+            // Grid and default screen are stored as options but removed from
+            // preferences on read. Check their stored values even on older imports.
             for ((name, value) in values) {
-                execSQL("INSERT INTO options(name,value) VALUES(?,?)", arrayOf(name, value))
+                if (before?.preferences?.get(name) == value) continue
+                execSQL("INSERT INTO options(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE " +
+                    "SET value=excluded.value WHERE options.value<>excluded.value", arrayOf(name, value))
             }
         }
     }
@@ -484,7 +509,7 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
                 if (db.version < 4) saved.upgradeBuiltIns() else saved
             } else null
         }
-        return state ?: HomeState(readStock(file, grid, home))
+        return state?.repairImportedFolders() ?: HomeState(readStock(file, grid, home))
     }
 
     fun defaultLayout(catalog: Catalog): Workspace {
@@ -559,4 +584,45 @@ class HomeDatabase(private val storage: Context) : SQLiteOpenHelper(storage, "op
             return items.map { item -> if (item.id <= 0L) item.copy(id = next++) else item }
         }
     }
+}
+
+// HyperOS load_and_bind_workspace sends these unbound rows to mark_deletes.
+// Their low bits match MAML, but they must not reserve desktop cells.
+private const val FOLDER_PLACEHOLDER = 0x20013
+private val Item.isFolderPlaceholder get() = onDesktop && type == FOLDER_PLACEHOLDER &&
+    widgetId < 0 && intent.isNullOrEmpty() && provider.isNullOrEmpty()
+
+internal fun Workspace.removeFolderPlaceholders(stock: Workspace? = null): Workspace {
+    val stale = items.filter { it.isFolderPlaceholder }
+    if (stale.isEmpty()) return this
+    val remaining = items.filterNot { it.isFolderPlaceholder }.toMutableList()
+    if (stock != null && stock.grid == grid) {
+        // Replay the old import. Only undo a displacement if the same folder is
+        // still at its automatic destination. Never replace its current contents.
+        val ids = stale.mapTo(hashSetOf()) { it.id }
+        val blockers = stock.items.filter { it.id in ids && it.isFolderPlaceholder }
+        val legacy = stock.arrange().items.associateBy { it.id }
+        val originals = stock.items.associateBy { it.id }
+        val moves = mutableMapOf<Int, Item>()
+        for (index in remaining.indices) {
+            val current = remaining[index]
+            if (!current.isFolder || !current.onDesktop) continue
+            val original = originals[current.id] ?: continue
+            if (!original.onDesktop || original.cell.screen !in screens || !original.fits(grid) ||
+                current.type != original.type || current.profile != original.profile ||
+                current.spanX != original.spanX || current.spanY != original.spanY ||
+                current.cell != legacy[current.id]?.cell || current.cell == original.cell ||
+                blockers.none { it.overlaps(original) }) continue
+            moves[index] = current.copy(cell = original.cell)
+        }
+        // A displaced folder may be blocking another one. Retry only after a cell was freed.
+        do {
+            val moved = moves.entries.removeAll { (index, target) ->
+                val free = remaining.none { it.id != target.id && it.overlaps(target) }
+                if (free) remaining[index] = target
+                free
+            }
+        } while (moved && moves.isNotEmpty())
+    }
+    return copy(items = remaining)
 }

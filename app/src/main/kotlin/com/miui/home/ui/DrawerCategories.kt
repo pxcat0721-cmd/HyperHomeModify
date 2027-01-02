@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.clearText
@@ -30,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -56,6 +58,8 @@ import top.yukonga.miuix.kmp.icon.symbol.Menu
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -196,11 +200,12 @@ fun CategoryConfirmation(group: DrawerCategory?, onConfirm: () -> Unit, close: (
 @Composable
 fun CategoryEditor(
     original: DrawerCategory, groups: List<DrawerCategory>, catalog: Catalog,
-    fromDrawer: Boolean = false, close: () -> Unit,
+    drawerInk: Color? = null, close: () -> Unit,
 ) {
     val app = LocalContext.current.home
     val colors = MiuixTheme.colorScheme
-    val ink = if (fromDrawer) LocalHomeInk.current else colors.onSurface
+    val fromDrawer = drawerInk != null
+    val ink = drawerInk ?: colors.onSurface
     val name = rememberTextFieldState(original.title)
     val filter = rememberTextFieldState()
     val focus = remember { FocusRequester() }
@@ -235,18 +240,20 @@ fun CategoryEditor(
         }
     }
     BackHandler(enabled = !deleting) { close() }
-    val background = if (fromDrawer) Color.Black.copy(.38f) else colors.surface
-    Column(Modifier.fillMaxSize().background(background).clickable(interactionSource = null, indication = null) {}
-        .systemBarsPadding().imePadding().padding(horizontal = 12.dp)) {
-        Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+    val surface = if (fromDrawer) Modifier.windowInsetsPadding(
+        WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    ) else Modifier.background(colors.surface).systemBarsPadding()
+    Column(Modifier.fillMaxSize().then(surface).clickable(interactionSource = null, indication = null) {}
+        .windowInsetsPadding(if (fromDrawer) drawerImeInsets() else WindowInsets.ime)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(56.dp), contentAlignment = Alignment.Center) {
             Icon(MiuixIcons.Symbol.Close1.toImageVector(), stringResource(R.string.cancel),
                 Modifier.align(Alignment.CenterStart).size(48.dp).pressScale(close).padding(12.dp), tint = ink)
-            Text(label, fontSize = 18.sp, color = ink, fontWeight = FontWeight.Medium)
+            Text(label, fontSize = if (fromDrawer) 20.sp else 18.sp, color = ink, fontWeight = FontWeight.Medium)
             Icon(MiuixIcons.Symbol.Ok.toImageVector(), stringResource(R.string.confirm),
                 Modifier.align(Alignment.CenterEnd).size(48.dp).pressScale(::save).padding(12.dp), tint = ink)
         }
-        BasicTextField(name, Modifier.fillMaxWidth().background(ink.copy(if (fromDrawer) .12f else .055f),
-            RoundedRectangle(14.dp)).padding(horizontal = 16.dp, vertical = 13.dp),
+        BasicTextField(name, Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(ink.copy(if (fromDrawer) .12f else .055f),
+            RoundedRectangle(14.dp)).padding(horizontal = 16.dp, vertical = if (fromDrawer) 17.dp else 13.dp),
             lineLimits = TextFieldLineLimits.SingleLine, inputTransformation = InputTransformation.maxLengthTrim(32),
             textStyle = TextStyle(color = ink, fontSize = 16.sp),
             decorator = { field ->
@@ -262,34 +269,49 @@ fun CategoryEditor(
                 }
             })
         Spacer(Modifier.height(8.dp))
-        val shape = RoundedRectangle(18.dp)
-        val grid = Modifier.fillMaxWidth().weight(1f).clip(shape).background(if (fromDrawer) Color.Transparent else colors.background)
-        LazyVerticalGrid(GridCells.Adaptive(76.dp), modifier = grid,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-            items(chosen, key = { it.key.key }) { entry ->
-                CategoryApp(entry, ink, true) { selected = selected - entry.categoryKey }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            val grid = rememberLazyGridState()
+            val wallpaper = LocalGlassBackdrop.current
+            val panel = if (fromDrawer) rememberLayerBackdrop {
+                wallpaper?.let { drawLayer(it.graphicsLayer) }
+            } else null
+            val gridSurface = if (panel != null) Modifier.layerBackdrop(panel).drawerFade(grid)
+                else Modifier.padding(horizontal = 12.dp).clip(RoundedRectangle(18.dp)).background(colors.background)
+            val padding = if (fromDrawer) PaddingValues(
+                start = 32.dp, end = 32.dp, top = 32.dp,
+                bottom = 72.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+            ) else PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            LazyVerticalGrid(GridCells.Adaptive(76.dp), state = grid, modifier = Modifier.fillMaxSize().then(gridSurface),
+                contentPadding = padding) {
+                items(chosen, key = { it.key.key }) { entry ->
+                    CategoryApp(entry, ink, true, fromDrawer) { selected = selected - entry.categoryKey }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(stringResource(R.string.drawer_group_unselected), Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        fontSize = 13.sp, color = ink.copy(.58f))
+                }
+                items(available, key = { it.key.key }) { entry ->
+                    CategoryApp(entry, ink, false, fromDrawer) { selected = selected + entry.categoryKey }
+                }
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(stringResource(R.string.drawer_group_unselected), Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                    fontSize = 13.sp, color = ink.copy(.58f))
-            }
-            items(available, key = { it.key.key }) { entry ->
-                CategoryApp(entry, ink, false) { selected = selected + entry.categoryKey }
+            if (panel != null) CompositionLocalProvider(LocalGlassBackdrop provides panel) {
+                DrawerBottomGradient(drawerSearchHeight, if (ink == Color.White) Color.Black else Color.White)
+                DrawerSearch(filter, focus, ink, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .navigationBarsPadding().padding(horizontal = 28.dp, vertical = 8.dp), focused = {}, submit = {})
             }
         }
-        if (fromDrawer) DrawerSearch(filter, focus, ink, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            focused = {}, submit = {})
     }
     if (deleting) CategoryConfirmation(original, onConfirm = close) { deleting = false }
 }
 
 @Composable
-private fun CategoryApp(entry: AppEntry, ink: Color, checked: Boolean, action: () -> Unit) {
+private fun CategoryApp(entry: AppEntry, ink: Color, checked: Boolean, fromDrawer: Boolean, action: () -> Unit) {
     val selected = if (checked) Color(0xFF3482FF) else ink.copy(.16f)
-    Column(Modifier.height(105.dp).fillMaxWidth().toggleable(checked) { action() }.padding(top = 9.dp),
+    val size = if (fromDrawer) 60.dp else 57.dp
+    Column(Modifier.height(105.dp).fillMaxWidth().toggleable(checked) { action() }.padding(top = if (fromDrawer) 13.dp else 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(57.dp)) {
-            AppIcon(entry, 57.dp)
+        Box(Modifier.size(size)) {
+            AppIcon(entry, size, highlight = fromDrawer)
             Box(Modifier.align(Alignment.TopEnd).offset(7.dp, (-5).dp).size(21.dp).background(selected, ContinuousCapsule),
                 contentAlignment = Alignment.Center) {
                 if (checked) Icon(MiuixIcons.Symbol.Ok.toImageVector(), null, Modifier.size(16.dp), tint = Color.White)

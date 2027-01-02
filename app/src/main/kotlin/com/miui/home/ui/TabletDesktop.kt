@@ -377,6 +377,6 @@ internal fun LaptopApps(
         ui.customize?.takeIf { it.isFolder }?.let { item ->
             FolderEditor(ui, item, catalog) { folderPage = it }
         }
-        if (ui.drag != null) DragSurface(ui, catalog)
+        if (ui.drag != null || ui.settlingDrop != null) DragSurface(ui, catalog)
     }
 }
