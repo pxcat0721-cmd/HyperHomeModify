@@ -72,17 +72,126 @@ internal fun IconImage(
 }
 
 internal fun surfaceIcon(bitmap: Bitmap, side: Int, height: Int): Bitmap {
+    val full = fillIconCorners(bitmap)
     val picture = Picture()
     val canvas = picture.beginRecording(side, height)
     // Only the moving outline owns corners and highlights. Baking the desktop
     // bevel into this texture would leave a bright seam across the extension.
     val scale = side.toFloat()
     val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        shader = iconShader(bitmap, Size(scale, scale))
+        shader = iconShader(full, Size(scale, scale))
     }
     canvas.drawRect(0f, 0f, scale, height.toFloat(), paint)
     picture.endRecording()
     return Bitmap.createBitmap(picture, side, height, Bitmap.Config.HARDWARE)
+}
+
+/**
+ * Extends interior opaque edge pixels into transparent rounded-corner cutouts and outer
+ * anti-aliased/stroke fringes so vertical bottom-row clamping fills the full card width.
+ */
+internal fun fillIconCorners(bitmap: Bitmap): Bitmap {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 2 || h <= 2) return bitmap
+    val readable = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
+        else bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
+    val pixels = IntArray(w * h)
+    readable.getPixels(pixels, 0, w, 0, 0, w, h)
+    if (!fillIconCornerPixels(pixels, w, h)) {
+        if (readable !== bitmap) readable.recycle()
+        return bitmap
+    }
+    if (readable !== bitmap) readable.recycle()
+    return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+        setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+}
+
+internal fun fillIconCornerPixels(pixels: IntArray, width: Int, height: Int): Boolean {
+    if (width <= 2 || height <= 2 || pixels.size < width * height) return false
+    fun alpha(pixel: Int) = (pixel ushr 24) and 0xFF
+    val opaqueThreshold = 245
+    // Fast path: all four corners are already opaque (full-bleed square icon).
+    if (alpha(pixels[0]) >= opaqueThreshold &&
+        alpha(pixels[width - 1]) >= opaqueThreshold &&
+        alpha(pixels[(height - 1) * width]) >= opaqueThreshold &&
+        alpha(pixels[height * width - 1]) >= opaqueThreshold
+    ) return false
+
+    val minSpan = maxOf(1, width / 8)
+    val left = IntArray(height) { -1 }
+    val right = IntArray(height) { -1 }
+    var firstRow = -1
+    var lastRow = -1
+    for (y in 0 until height) {
+        val row = y * width
+        var l = -1
+        var r = -1
+        for (x in 0 until width) {
+            if (alpha(pixels[row + x]) >= opaqueThreshold) {
+                if (l < 0) l = x
+                r = x
+            }
+        }
+        if (l >= 0 && r - l + 1 >= minSpan) {
+            left[y] = l
+            right[y] = r
+            if (firstRow < 0) firstRow = y
+            lastRow = y
+        }
+    }
+    if (firstRow < 0 || lastRow < firstRow) return false
+
+    val inset = (minOf(width, height) / 48).coerceIn(2, 5)
+    val sampleTop = (firstRow + inset).coerceAtMost(lastRow)
+    val sampleBottom = (lastRow - inset).coerceAtLeast(sampleTop)
+
+    fun blendOverOpaque(fg: Int, bg: Int): Int {
+        val a = alpha(fg)
+        if (a >= opaqueThreshold) return fg or (0xFF shl 24)
+        if (a == 0) return bg
+        val inv = 255 - a
+        val r = (((fg ushr 16) and 0xFF) * a + ((bg ushr 16) and 0xFF) * inv + 127) / 255
+        val g = (((fg ushr 8) and 0xFF) * a + ((bg ushr 8) and 0xFF) * inv + 127) / 255
+        val b = ((fg and 0xFF) * a + (bg and 0xFF) * inv + 127) / 255
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    for (y in sampleTop..sampleBottom) {
+        val l = left[y]
+        val r = right[y]
+        if (l < 0 || r < l) continue
+        val row = y * width
+        val innerL = (l + inset).coerceAtMost(r)
+        val innerR = (r - inset).coerceAtLeast(l)
+        val leftColor = pixels[row + innerL] or (0xFF shl 24)
+        val rightColor = pixels[row + innerR] or (0xFF shl 24)
+        if (l > 0) {
+            for (x in 0 until innerL) pixels[row + x] = leftColor
+        } else {
+            for (x in 0 until innerL) {
+                if (alpha(pixels[row + x]) < opaqueThreshold) pixels[row + x] = blendOverOpaque(pixels[row + x], leftColor)
+            }
+        }
+        if (r < width - 1) {
+            for (x in (innerR + 1) until width) pixels[row + x] = rightColor
+        } else {
+            for (x in (innerR + 1) until width) {
+                if (alpha(pixels[row + x]) < opaqueThreshold) pixels[row + x] = blendOverOpaque(pixels[row + x], rightColor)
+            }
+        }
+    }
+
+    val topSrc = sampleTop * width
+    for (y in 0 until sampleTop) {
+        System.arraycopy(pixels, topSrc, pixels, y * width, width)
+    }
+    val bottomSrc = sampleBottom * width
+    for (y in (sampleBottom + 1) until height) {
+        System.arraycopy(pixels, bottomSrc, pixels, y * width, width)
+    }
+    return true
 }
 
 internal fun iconShader(bitmap: Bitmap, size: Size? = null) =

@@ -394,6 +394,47 @@ internal class WorkspaceSpring(initialBlur: Float, fromTask: Boolean) {
     }
 }
 
+internal data class CurveSprings(
+    val positionDamping: Float,
+    val positionResponse: Float,
+    val sizeDamping: Float,
+    val sizeResponse: Float,
+    val cornerDamping: Float,
+    val cornerResponse: Float,
+    val alphaResponse: Float,
+)
+
+/** Maps AddedSeriesHomeCustomAnimationCurve2's 18 parameters to HyperOS SpringParamsProvider channels. */
+internal fun resolveCurveSprings(opening: Boolean, relativeY: Float, curve: AnimationCurveConfig): CurveSprings {
+    val y = relativeY.toDouble().coerceIn(0.0, 1.0)
+    val rate = curve.openCloseRateFactor.toDouble().coerceIn(.2, 2.5)
+    fun ratio(percent: Int) = (percent / 100.0).coerceIn(.1, 3.0)
+    fun lerp(start: Double, end: Double, fraction: Double) = start + (end - start) * fraction
+    fun clampDamping(value: Double) = value.toFloat().coerceIn(.15f, 3.5f)
+    fun clampResponse(value: Double) = value.toFloat().coerceIn(.04f, 3.0f)
+    return if (opening) {
+        CurveSprings(
+            positionDamping = clampDamping(1.1 * ratio(curve.openCenterXDamping)),
+            positionResponse = clampResponse(.32 * ratio(curve.openCenterXStiffness) * rate),
+            sizeDamping = clampDamping(1.1 * ratio(curve.openCenterYDamping)),
+            sizeResponse = clampResponse(.32 * ratio(curve.openCenterYStiffness) * rate),
+            cornerDamping = clampDamping(1.1 * ratio(curve.openScaleDamping)),
+            cornerResponse = clampResponse(.32 * ratio(curve.openScaleStiffness) * rate),
+            alphaResponse = clampResponse(.30 * rate),
+        )
+    } else {
+        CurveSprings(
+            positionDamping = clampDamping(lerp(.95 * ratio(curve.closeCenterXStartDamping), .82 * ratio(curve.closeCenterXEndDamping), y)),
+            positionResponse = clampResponse(lerp(.45 * ratio(curve.closeCenterXStartStiffness), .50 * ratio(curve.closeCenterXEndStiffness), y) * rate),
+            sizeDamping = clampDamping(lerp(.90 * ratio(curve.closeCenterYStartDamping), .90 * ratio(curve.closeCenterYEndDamping), y)),
+            sizeResponse = clampResponse(lerp(.45 * ratio(curve.closeCenterYStartStiffness), .50 * ratio(curve.closeCenterYEndStiffness), y) * rate),
+            cornerDamping = clampDamping(lerp(1.0 * ratio(curve.closeScaleStartDamping), 1.0 * ratio(curve.closeScaleEndDamping), y)),
+            cornerResponse = clampResponse(lerp(.375 * ratio(curve.closeScaleStartStiffness), .35 * ratio(curve.closeScaleEndStiffness), y) * rate),
+            alphaResponse = clampResponse(.45 * rate),
+        )
+    }
+}
+
 internal class TransitionMotion(
     private val opening: Boolean,
     relativeY: Float,
@@ -409,59 +450,41 @@ internal class TransitionMotion(
     private val useCustomCurve = !ios && !overview && curve.hasCustomCurve
     private val y = relativeY.toDouble().coerceIn(0.0, 1.0)
     private val response = .45 + .05 * y
-    private fun lerp(start: Double, end: Double, fraction: Double) = start + (end - start) * fraction
-    private fun ratio(percent: Int) = (percent / 100.0).coerceIn(.1, 3.0)
     private val curveRate = curve.openCloseRateFactor.toDouble().coerceIn(.2, 2.5)
+    internal val curveSprings: CurveSprings? = if (useCustomCurve) resolveCurveSprings(opening, relativeY, curve) else null
     private val center = if (ios) when {
         deckLaunch || gestureReturn -> SpringMotion(IOS_CRITICALLY_DAMPED_DAMPING, IOS_CRITICALLY_DAMPED_RESPONSE)
         overview -> SpringMotion(IOS_OVERVIEW_DAMPING, IOS_OVERVIEW_RESPONSE)
         opening -> SpringMotion(1.0, .24)
         else -> SpringMotion(iosClosePositionDamping(y), iosClosePositionResponse(y))
-    } else if (useCustomCurve) {
-        if (opening) SpringMotion(
-            1.1 * ratio(curve.openCenterXDamping),
-            (.32 * ratio(curve.openCenterXStiffness) * curveRate).coerceAtLeast(.04),
-        ) else SpringMotion(
-            lerp(.95 * ratio(curve.closeCenterXStartDamping), .82 * ratio(curve.closeCenterXEndDamping), y),
-            (lerp(.45 * ratio(curve.closeCenterXStartStiffness), .50 * ratio(curve.closeCenterXEndStiffness), y) * curveRate).coerceAtLeast(.04),
-        )
+    } else if (curveSprings != null) {
+        SpringMotion(curveSprings.positionDamping.toDouble(), curveSprings.positionResponse.toDouble())
     } else when {
         overview -> SpringMotion(.88, .36)
         opening -> SpringMotion(1.1, .30)
         else -> SpringMotion(.95 - .13 * y, response)
     }
-    private val centerY = if (useCustomCurve) {
-        if (opening) SpringMotion(
-            1.1 * ratio(curve.openCenterYDamping),
-            (.32 * ratio(curve.openCenterYStiffness) * curveRate).coerceAtLeast(.04),
-        ) else SpringMotion(
-            lerp(.90 * ratio(curve.closeCenterYStartDamping), .90 * ratio(curve.closeCenterYEndDamping), y),
-            (lerp(.45 * ratio(curve.closeCenterYStartStiffness), .50 * ratio(curve.closeCenterYEndStiffness), y) * curveRate).coerceAtLeast(.04),
-        )
-    } else center
     private val dimension = if (ios) when {
         overview || opening -> center
         else -> SpringMotion(IOS_CLOSE_SCALE_DAMPING, IOS_CLOSE_SCALE_RESPONSE)
-    } else if (useCustomCurve) {
-        if (opening) SpringMotion(
-            1.1 * ratio(curve.openScaleDamping),
-            (.32 * ratio(curve.openScaleStiffness) * curveRate).coerceAtLeast(.04),
-        ) else SpringMotion(
-            lerp(1.0 * ratio(curve.closeScaleStartDamping), 1.0 * ratio(curve.closeScaleEndDamping), y),
-            (lerp(.375 * ratio(curve.closeScaleStartStiffness), .35 * ratio(curve.closeScaleEndStiffness), y) * curveRate).coerceAtLeast(.04),
-        )
+    } else if (curveSprings != null) {
+        SpringMotion(curveSprings.sizeDamping.toDouble(), curveSprings.sizeResponse.toDouble())
     } else if (opening) center else SpringMotion(.9, response)
     private val rounding = if (ios) when {
         overview -> dimension
         opening -> center
         else -> SpringMotion(IOS_CLOSE_LAYOUT_DAMPING, iosCloseLayoutResponse(y))
-    } else if (useCustomCurve) dimension else if (opening) center else SpringMotion(1.0, .375 - .025 * y)
+    } else if (curveSprings != null) {
+        SpringMotion(curveSprings.cornerDamping.toDouble(), curveSprings.cornerResponse.toDouble())
+    } else if (opening) center else SpringMotion(1.0, .375 - .025 * y)
     private val opacity = if (ios) {
         if (opening) SpringMotion(1.0, .24) else SpringMotion(1.0, .42)
+    } else if (curveSprings != null) {
+        SpringMotion(1.0, curveSprings.alphaResponse.toDouble())
     } else if (opening) SpringMotion(1.0, .30) else SpringMotion(1.0, .45)
     private val background = if (ios) {
         SpringMotion(IOS_BACKDROP_BLUR_DAMPING, IOS_BACKDROP_BLUR_RESPONSE)
-    } else SpringMotion(.95, if (opening) .30 else .45)
+    } else SpringMotion(.95, ((if (opening) .30 else .45) * if (useCustomCurve) curveRate else 1.0).coerceIn(.04, 3.0))
     private val rotation get() = if (opening) openRotation else closeRotation
     private val baseDuration = when {
         deckLaunch || gestureReturn -> .56f
@@ -480,12 +503,20 @@ internal class TransitionMotion(
                 curve.closeScaleStartStiffness, curve.closeScaleEndStiffness,
             ) / 100f
         }
-        (curve.openCloseRateFactor * responseBoost.coerceAtLeast(1f)).coerceIn(.35f, 3.0f)
+        val dampingBoost = if (opening) {
+            maxOf(curve.openCenterXDamping, curve.openCenterYDamping, curve.openScaleDamping) / 100f
+        } else {
+            maxOf(
+                curve.closeCenterXStartDamping, curve.closeCenterXEndDamping,
+                curve.closeCenterYStartDamping, curve.closeCenterYEndDamping,
+                curve.closeScaleStartDamping, curve.closeScaleEndDamping,
+            ) / 100f
+        }
+        (curve.openCloseRateFactor * responseBoost.coerceAtLeast(1f) * dampingBoost.coerceAtLeast(1f)).coerceIn(.35f, 4.0f)
     } else 1f
     val duration = baseDuration * curveDurationScale
 
     fun center(t: Float) = amount(center, t)
-    fun centerY(t: Float) = amount(centerY, t)
     fun size(t: Float) = amount(dimension, t).coerceIn(0f, 1f)
     fun radius(t: Float) = amount(rounding, t).coerceIn(0f, 1f)
     fun overviewSettle(t: Float, initialVelocity: Float = 0f): Float =
@@ -505,11 +536,9 @@ internal class TransitionMotion(
         val origin = from.pose
         val motion = from.velocity
         val scaleTime = dimension.impulse(seconds) * speed
-        val moveTimeX = center.impulse(seconds) * speed
-        val moveTimeY = centerY.impulse(seconds) * speed
+        val moveTime = center.impulse(seconds) * speed
         fun progress(value: Float) = if (opening) value else 1f - value
-        val positionX = progress(center(seconds))
-        val positionY = progress(centerY(seconds))
+        val position = progress(center(seconds))
         val scale = progress(size(seconds))
         val roundingProgress = progress(radius(seconds))
         val opacityProgress = progress(alpha(seconds))
@@ -534,8 +563,8 @@ internal class TransitionMotion(
             rotation.position(seconds, origin.rotation, to.rotation, motion.rotation * speed)
         }
         return WindowPose(
-            origin.x + (to.x - origin.x) * positionX + motion.x * moveTimeX,
-            origin.y + (to.y - origin.y) * positionY + motion.y * moveTimeY,
+            origin.x + (to.x - origin.x) * position + motion.x * moveTime,
+            origin.y + (to.y - origin.y) * position + motion.y * moveTime,
             w, h, h / w, corners, alpha.coerceIn(0f, 1f), angle,
         )
     }

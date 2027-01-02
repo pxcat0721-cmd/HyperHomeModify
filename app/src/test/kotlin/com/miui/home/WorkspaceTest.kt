@@ -2156,10 +2156,42 @@ class WorkspaceTest {
         assertEquals(1.5f, curvedState.durationScale, 0.001f)
         assertEquals(120, curvedState.animationCurve.openCloseAnimRate)
 
-        // Verify custom curve decouples X and Y center springs on open.
+        // Verify custom curve maps SpringParamsProvider channels into both TransitionMotion and SurfaceAnimation.
         val openMotion = com.miui.home.recents.TransitionMotion(opening = true, relativeY = .5f, curve = curvedState.animationCurve)
-        assertTrue(openMotion.center(.12f) != openMotion.centerY(.12f))
+        val closeMotion = com.miui.home.recents.TransitionMotion(opening = false, relativeY = 1f, curve = curvedState.animationCurve)
+        assertTrue(openMotion.center(.12f) != openMotion.size(.12f))
+        assertTrue(openMotion.size(.12f) != openMotion.radius(.12f))
         assertTrue(openMotion.duration > .55f)
+        assertTrue(closeMotion.duration > .92f)
+
+        val startPose = WindowPose(200f, 1800f, 180f, 180f, 1f, WindowCorners(.22f), 0f)
+        val endPose = WindowPose(600f, 1300f, 1200f, 2600f, 2600f / 1200f, WindowCorners(.05f), 1f)
+        val stockOpen = com.miui.home.recents.surfaceParameters(WindowSample(startPose, 0f), endPose, 180, opening = true, speed = 1f)
+        assertEquals(1.1f, stockOpen[5], 0.0001f)
+        assertEquals(.30f, stockOpen[6], 0.0001f)
+        assertEquals(1.1f, stockOpen[23], 0.0001f)
+        assertEquals(.30f, stockOpen[24], 0.0001f)
+
+        val customOpen = com.miui.home.recents.surfaceParameters(
+            WindowSample(startPose, 0f), endPose, 180, opening = true, speed = curvedState.durationScale,
+            springs = openMotion.curveSprings,
+        )
+        assertEquals(1.1f, customOpen[5], 0.001f) // x damping (100%)
+        assertEquals(.32f * 1.2f * 1.5f, customOpen[6], 0.001f) // x response * openCloseRate * globalRate
+        assertEquals(1.1f, customOpen[23], 0.001f) // width damping (100%)
+        assertEquals(.32f * 1.3f * 1.2f * 1.5f, customOpen[24], 0.001f) // width response (130%)
+        assertEquals(1.1f * 1.22f, customOpen[41], 0.001f) // ratio/corner damping (122%)
+        assertEquals(.32f * .90f * 1.2f * 1.5f, customOpen[42], 0.001f) // ratio/corner response (90%)
+
+        val customClose = com.miui.home.recents.surfaceParameters(
+            WindowSample(endPose, 1f), startPose, 180, opening = false, speed = 1f,
+            springs = closeMotion.curveSprings,
+        )
+        assertEquals(.82f * 1.86f, customClose[5], 0.001f) // close end position damping (186%)
+        assertEquals(.90f * 1.82f, customClose[23], 0.001f) // close end size damping (182%)
+        assertEquals(.50f * .65f * 1.2f, customClose[24], 0.001f) // close end size response (65%)
+        assertEquals(1.0f * 1.54f, customClose[41], 0.001f) // close end corner damping (154%)
+        assertEquals(.35f * 1.97f * 1.2f, customClose[42], 0.001f) // close end corner response (197%)
 
         // Wallpaper zoom mapping & global disable.
         val zoom = base
@@ -2540,5 +2572,36 @@ class WorkspaceTest {
         assertEquals(listOf(1L), arranged.screens)
         assertEquals(HOTSEAT, arranged.items.single { it.id == hiddenDock.id }.cell.container)
         assertEquals(phone.dockCapacity, arranged.items.count { it.inDock && it.id != hiddenDock.id })
+    }
+
+    @Test
+    fun fillIconCornerPixelsExtendsRoundedBottomRowAcrossFullWidth() {
+        val side = 64
+        val pixels = IntArray(side * side)
+        val radius = 16
+        val leftFill = 0xFFFFFFFF.toInt()
+        val rightFill = 0xFFFF8800.toInt()
+        val stroke = 0xFFE0E0E0.toInt()
+        for (y in 0 until side) {
+            for (x in 0 until side) {
+                val dx = maxOf(radius - x, x - (side - 1 - radius), 0)
+                val dy = maxOf(radius - y, y - (side - 1 - radius), 0)
+                val distSq = dx * dx + dy * dy
+                if (distSq <= radius * radius) {
+                    val onBottomBorder = y == side - 1
+                    pixels[y * side + x] = if (onBottomBorder) stroke else if (x < side / 2) leftFill else rightFill
+                }
+            }
+        }
+        assertTrue(com.miui.home.ui.fillIconCornerPixels(pixels, side, side))
+        // Bottom row must be fully opaque across all columns and free of the 1px border stroke.
+        for (x in 0 until side) {
+            val px = pixels[(side - 1) * side + x]
+            assertEquals(0xFF, (px ushr 24) and 0xFF)
+            assertEquals(if (x < side / 2) leftFill else rightFill, px)
+        }
+        // Full-bleed opaque icons are untouched (fast path returns false).
+        val opaque = IntArray(side * side) { leftFill }
+        assertFalse(com.miui.home.ui.fillIconCornerPixels(opaque, side, side))
     }
 }

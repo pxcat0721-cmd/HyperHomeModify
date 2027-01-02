@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
 import com.miui.home.ui.AppIcon
 import com.miui.home.ui.continuousPath
+import com.miui.home.ui.fillIconCorners
 import com.miui.home.ui.iconShader
 import androidx.compose.ui.platform.LocalContext
 import com.miui.home.home
@@ -532,7 +533,8 @@ class HomeMotion(private val app: com.miui.home.HomeApplication? = null) {
     @Composable
     private fun FlightImage(layer: Layer, image: Bitmap, size: Dp, maskFix: Boolean = false) {
         val widget = layer.widget != null
-        val shader = remember(image) { iconShader(image) }
+        val source = remember(image, widget) { if (widget || image.height > image.width) image else fillIconCorners(image) }
+        val shader = remember(source) { iconShader(source) }
         val paint = remember(shader) { Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = shader } }
         val matrix = remember { Matrix() }
         Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {

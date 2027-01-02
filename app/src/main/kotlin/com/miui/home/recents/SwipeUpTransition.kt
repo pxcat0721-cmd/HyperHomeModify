@@ -1461,7 +1461,8 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
                 tx.setVisibility(home, true).setAlpha(home, 1f)
                 record(source)
                 animation.start(tx, source, end, goal == Destination.APP, speed, ::record,
-                    overlayIcon = goal == Destination.HOME && backHookHandoff && !previewOwned) {
+                    overlayIcon = goal == Destination.HOME && backHookHandoff && !previewOwned,
+                    springs = spring.curveSprings) {
                     if (flight === animation && motionKey === key) {
                         if (goal == Destination.HOME) finishReturn(syncWithWorkspace = true) else complete(goal)
                     }

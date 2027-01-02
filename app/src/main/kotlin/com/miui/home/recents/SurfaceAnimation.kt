@@ -18,7 +18,7 @@ import kotlin.math.ceil
 /** HyperOS Folme V3 encodes eight window springs, eight corner axes and thirteen constants. */
 internal fun surfaceParameters(
     start: WindowSample, end: WindowPose, side: Int, opening: Boolean, speed: Float, height: Int = side,
-    widget: Boolean = false,
+    widget: Boolean = false, springs: CurveSprings? = null,
 ): FloatArray {
     val params = FloatArray(170)
     var index = 0
@@ -37,17 +37,19 @@ internal fun surfaceParameters(
         params[index++] = minimum
     }
 
-    val movement = if (opening) 1.1f else .82f
-    val dimension = if (opening) 1.1f else .9f
-    val response = if (opening) .30f else .50f
-    val cornerDamping = if (opening) 1.1f else 1f
-    val cornerResponse = if (opening) .30f else .35f
-    spring(from.x, end.x, velocity.x, movement, response, threshold)
-    spring(from.y, end.y, velocity.y, movement, response, threshold)
-    spring(from.width, end.width, velocity.width, dimension, response, threshold * 4f)
-    spring(from.height, end.height, velocity.height, dimension, response, threshold * 4f)
+    val movementDamping = springs?.positionDamping ?: if (opening) 1.1f else .82f
+    val movementResponse = springs?.positionResponse ?: if (opening) .30f else .50f
+    val dimensionDamping = springs?.sizeDamping ?: if (opening) 1.1f else .9f
+    val dimensionResponse = springs?.sizeResponse ?: if (opening) .30f else .50f
+    val cornerDamping = springs?.cornerDamping ?: if (opening) 1.1f else 1f
+    val cornerResponse = springs?.cornerResponse ?: if (opening) .30f else .35f
+    val alphaResponse = springs?.alphaResponse ?: if (opening) .30f else .45f
+    spring(from.x, end.x, velocity.x, movementDamping, movementResponse, threshold)
+    spring(from.y, end.y, velocity.y, movementDamping, movementResponse, threshold)
+    spring(from.width, end.width, velocity.width, dimensionDamping, dimensionResponse, threshold * 4f)
+    spring(from.height, end.height, velocity.height, dimensionDamping, dimensionResponse, threshold * 4f)
     spring(from.ratio, end.ratio, velocity.ratio, cornerDamping, cornerResponse)
-    spring(from.alpha, end.alpha, velocity.alpha, 1f, if (opening) .30f else .45f)
+    spring(from.alpha, end.alpha, velocity.alpha, 1f, alphaResponse)
     spring(from.radius, end.radius, 0f, cornerDamping, cornerResponse, threshold)
     // The primary radius ratio precedes TL, TR, BR, BL in X/Y pairs.
     spring(from.rounding, end.rounding, velocity.rounding, cornerDamping, cornerResponse, .001f)
@@ -148,6 +150,7 @@ internal class SurfaceAnimation private constructor(
         speed: Float,
         frame: (WindowSample) -> Unit,
         overlayIcon: Boolean = false,
+        springs: CurveSprings? = null,
         complete: () -> Unit,
     ) {
         check(!released && !iconTransferred)
@@ -162,7 +165,8 @@ internal class SurfaceAnimation private constructor(
         lastFrame = initial
         onFrame = frame
         onEnd = complete
-        val parameters = surfaceParameters(initial, target, width, opening, speed, height, widget = layer.widget)
+        val parameters = surfaceParameters(initial, target, width, opening, speed, height,
+            widget = layer.widget, springs = springs)
         transaction.setVisibility(window, true)
         if (this.overlayIcon) {
             if (overlayTx == null) overlayTx = SurfaceControl.Transaction()
@@ -185,7 +189,7 @@ internal class SurfaceAnimation private constructor(
         }
         if (BuildConfig.DEBUG) {
             val from = initial.pose
-            Log.d(TAG, "Start anim $animationId open=$opening overlay=${this.overlayIcon} " +
+            Log.d(TAG, "Start anim $animationId open=$opening overlay=${this.overlayIcon} custom=${springs != null} " +
                 "from=(${from.width.toInt()}x${from.height.toInt()} cx=${from.x.toInt()} cy=${from.y.toInt()} " +
                 "r=${from.radius.toInt()} a=${from.alpha}) " +
                 "to=(${target.width.toInt()}x${target.height.toInt()} cx=${target.x.toInt()} cy=${target.y.toInt()}) " +
