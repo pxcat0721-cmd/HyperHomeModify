@@ -1849,4 +1849,75 @@ class WorkspaceTest {
         swipe.flyOutNeighbors(0.60f)
         assertTrue(swipe.blurProgress > 0.95f)
     }
+
+    @Test
+    fun customAnimationCurveClipboardWallpaperZoomUnlockAndTouchSettingsWork() {
+        val sample = "AddedSeriesHomeCustomAnimationCurve2, Start ⇨100,100,100,130,122,90,155,100,100,100,159,131,186,100,182,65,154,197,0,0,0,0⇦ End"
+        val parsed = com.miui.home.model.AnimationCurveConfig.parseClipboard(sample)
+        assertNotNull(parsed)
+        assertEquals(100, parsed!!.openCenterXDamping)
+        assertEquals(130, parsed.openCenterYStiffness)
+        assertEquals(122, parsed.openScaleDamping)
+        assertEquals(90, parsed.openScaleStiffness)
+        assertEquals(155, parsed.closeCenterXStartDamping)
+        assertEquals(159, parsed.closeScaleStartDamping)
+        assertEquals(131, parsed.closeScaleStartStiffness)
+        assertEquals(186, parsed.closeCenterXEndDamping)
+        assertEquals(182, parsed.closeCenterYEndDamping)
+        assertEquals(65, parsed.closeCenterYEndStiffness)
+        assertEquals(154, parsed.closeScaleEndDamping)
+        assertEquals(197, parsed.closeScaleEndStiffness)
+        assertEquals(sample, parsed.exportClipboard())
+        assertNull(com.miui.home.model.AnimationCurveConfig.parseClipboard("invalid"))
+
+        val base = HomeState(Workspace(Grid(4, 6), listOf(1L), emptyList(), 1L))
+        val curvedState = base.applyAnimationCurve(parsed)
+            .setting(Preference.ANIM_GLOBAL_RATE, "150")!!
+            .setting(Preference.CURVE_OPEN_CLOSE_RATE, "120")!!
+        assertEquals(1.5f, curvedState.durationScale, 0.001f)
+        assertEquals(120, curvedState.animationCurve.openCloseAnimRate)
+
+        // Verify custom curve decouples X and Y center springs on open.
+        val openMotion = com.miui.home.recents.TransitionMotion(opening = true, relativeY = .5f, curve = curvedState.animationCurve)
+        assertTrue(openMotion.center(.12f) != openMotion.centerY(.12f))
+        assertTrue(openMotion.duration > .55f)
+
+        // Wallpaper zoom mapping & global disable.
+        val zoom = base
+            .setting(Preference.WALLPAPER_ZOOM_FOLDER, "true")!!
+            .setting(Preference.WALLPAPER_ZOOM_SHORTCUT, "true")!!
+            .setting(Preference.WALLPAPER_ZOOM_UNLOCK, "true")!!
+            .setting(Preference.WALLPAPER_ZOOM_APP_MUL, "50")!!
+            .wallpaperZoom
+        assertTrue(zoom.folderZoom && zoom.shortcutZoom && zoom.unlockZoom)
+        assertEquals(.65f, zoom.zoomTarget(.30f, zoom.appZoomMul), 0.001f)
+        assertEquals(.90f, zoom.zoomTarget(.90f, zoom.folderZoomMul), 0.001f)
+        val disabledZoom = base.setting(Preference.WALLPAPER_ZOOM_DISABLE, "true")!!.wallpaperZoom
+        assertEquals(1f, disabledZoom.zoomTarget(.30f, 1.5f), 0.001f)
+
+        // Unlock styles & companion blur modes.
+        val popOut = base.applyUnlockStyle("pop_out")
+            .setting(Preference.UNLOCK_WITH_BLUR, "true")!!
+            .setting(Preference.UNLOCK_BLUR_STYLE, "global")!!
+            .unlockConfig
+        assertEquals("pop_out", popOut.style)
+        assertEquals(-150f, popOut.offsetY, 0.01f)
+        assertEquals(160f, popOut.offsetZ, 0.01f)
+        assertEquals(1.6f, popOut.damping, 0.01f)
+        assertEquals(.3f, popOut.stiffness, 0.01f)
+        assertTrue(popOut.globalBlur)
+        assertFalse(popOut.wallpaperBlur)
+
+        // Icon & folder touch flags.
+        val touch = base
+            .setting(Preference.TOUCH_DISABLE_ICON_SCALE, "true")!!
+            .setting(Preference.TOUCH_DISABLE_ICON_MASK, "true")!!
+            .setting(Preference.TOUCH_DISABLE_FOLDER_SCALE, "true")!!
+            .setting(Preference.TOUCH_DISABLE_FOLDER_MASK, "true")!!
+            .setting(Preference.TOUCH_THIRD_PARTY_MASK_FIX, "true")!!
+            .iconTouch
+        assertTrue(touch.disableIconScale && touch.disableIconMask)
+        assertTrue(touch.disableFolderScale && touch.disableFolderMask)
+        assertTrue(touch.thirdPartyMaskFix)
+    }
 }

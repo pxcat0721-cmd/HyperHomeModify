@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.miui.home.BuildConfig
 import com.miui.home.HomeApplication
+import com.miui.home.model.WallpaperZoomConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,8 +124,82 @@ class WallpaperMotion(private val app: HomeApplication) {
     }
 
     fun animateTo(target: Float, following: Boolean = false) {
-        spring.aim(target, following)
+        val config = app.state.value?.wallpaperZoom ?: WallpaperZoomConfig.Default
+        if (config.disabled) {
+            snapTo(HOME)
+            return
+        }
+        val adjusted = when (target) {
+            HOME -> HOME
+            OVERVIEW -> config.zoomTarget(OVERVIEW, config.recentZoomMul)
+            APP -> config.zoomTarget(APP, config.appZoomMul)
+            else -> config.zoomTarget(target, config.appZoomMul)
+        }
+        if (following) {
+            spring.aim(adjusted, following = true)
+        } else {
+            val baseResponse = if (target == HOME) .70 else .60
+            spring.aim(
+                adjusted,
+                following = false,
+                damping = 1.05 * config.zoomDamping,
+                response = baseResponse * config.zoomTime,
+            )
+        }
         startFrames()
+    }
+
+    fun animateFolder(open: Boolean) {
+        val config = app.state.value?.wallpaperZoom ?: WallpaperZoomConfig.Default
+        if (config.disabled || !config.folderZoom) {
+            if (!open && spring.position != HOME) animateTo(HOME)
+            return
+        }
+        val target = if (open) config.zoomTarget(FOLDER, config.folderZoomMul) else HOME
+        val damping = (if (open) 1.00 else .95) * config.folderZoomDamping
+        val response = (if (open) .50 else .80) * config.folderZoomTime
+        spring.aim(target, following = false, damping = damping, response = response)
+        startFrames()
+    }
+
+    fun animateShortcut(open: Boolean, folderOpen: Boolean) {
+        if (folderOpen) return
+        val config = app.state.value?.wallpaperZoom ?: WallpaperZoomConfig.Default
+        if (config.disabled || !config.shortcutZoom) {
+            if (!open && spring.position != HOME) animateTo(HOME)
+            return
+        }
+        val target = if (open) config.zoomTarget(FOLDER, config.folderZoomMul) else HOME
+        val damping = (if (open) 1.00 else .95) * config.folderZoomDamping
+        val response = (if (open) .50 else .80) * config.folderZoomTime
+        spring.aim(target, following = false, damping = damping, response = response)
+        startFrames()
+    }
+
+    fun prepareUnlock() {
+        val config = app.state.value?.wallpaperZoom ?: WallpaperZoomConfig.Default
+        if (config.disabled || !config.unlockZoom) return
+        snapTo(config.zoomTarget(UNLOCK, config.unlockZoomMul))
+    }
+
+    fun animateUnlockToHome() {
+        val config = app.state.value?.wallpaperZoom ?: WallpaperZoomConfig.Default
+        if (config.disabled || !config.unlockZoom) return
+        spring.aim(
+            HOME,
+            following = false,
+            damping = 1.05 * config.unlockZoomDamping,
+            response = .70 * config.unlockZoomTime,
+        )
+        startFrames()
+    }
+
+    private fun snapTo(target: Float) {
+        choreographer.removeFrameCallback(tick)
+        moving = false
+        spring.snap(target)
+        scale = 1f + (1f - spring.position) * .2f
+        state.update { it.copy(zoom = spring.position) }
     }
 
     private fun startFrames() {
@@ -138,7 +213,9 @@ class WallpaperMotion(private val app: HomeApplication) {
         private const val SCROLL = "pref_key_wallpaper_screen_scrolled_span"
         // HyperOS maps a wallpaper scale to the platform's [0, 1] range as 6 - 5 * scale.
         const val HOME = 1f
-        const val APP = .30f
+        const val FOLDER = .90f
+        const val UNLOCK = .80f
         const val OVERVIEW = .70f
+        const val APP = .30f
     }
 }

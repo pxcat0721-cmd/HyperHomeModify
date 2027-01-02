@@ -16,6 +16,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -41,7 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -569,10 +573,30 @@ fun FolderIcon(
     }
     Box(modifier.size(width, height)) {
         val editing = interaction?.editing == true
+        val touch = interaction?.launcherState?.iconTouch ?: com.miui.home.model.IconTouchConfig.Default
+        val folderInteraction = remember { MutableInteractionSource() }
+        val folderPressed by folderInteraction.collectIsPressedAsState()
+        val folderScale by animateFloatAsState(
+            if (folderPressed && !editing && !touch.disableFolderScale) .94f else 1f,
+            spring(.86f, 760f),
+            label = "Folder press",
+        )
+        val folderMask = remember { ColorFilter.tint(Color(0x2E000000), BlendMode.SrcAtop) }
+        val showFolderMask = folderPressed && !editing && !touch.disableFolderMask
         val corner = workspaceRadius(folder, width, height)
         val radius = if (editing) animateDpAsState(corner, spring(.85f, 510f), label = "Folder radius").value
             else corner
-        WorkspaceGlass(Modifier.fillMaxSize().clickable(onClick = onOpen), radius, compactFolder = slots.small) {
+        WorkspaceGlass(
+            Modifier.fillMaxSize()
+                .graphicsLayer {
+                    scaleX = folderScale
+                    scaleY = folderScale
+                    colorFilter = if (showFolderMask) folderMask else null
+                }
+                .clickable(interactionSource = folderInteraction, indication = null, onClick = onOpen),
+            radius,
+            compactFolder = slots.small,
+        ) {
             repeat(slots.visible) { index ->
                 val goal = slots.icon(index)
                 val rect = if (editing) animateRectAsState(goal, spring(.85f, 510f), label = "Folder preview").value
@@ -609,7 +633,7 @@ fun FolderIcon(
                         derivedStateOf { interaction?.pressedId == item.id }
                     }
                     val pressScale by animateFloatAsState(
-                        if (pressed) .90f else 1f,
+                        if (pressed && !touch.disableIconScale) .90f else 1f,
                         spring(.86f, 760f),
                         label = "Folder icon badge press",
                     )

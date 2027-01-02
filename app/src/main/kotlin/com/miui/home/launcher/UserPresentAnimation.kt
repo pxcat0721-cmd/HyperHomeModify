@@ -27,7 +27,9 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import com.miui.home.BuildConfig
 import com.miui.home.home
 import com.miui.home.model.Preference
+import com.miui.home.model.UnlockConfig
 import com.miui.home.model.appKey
+import com.miui.home.recents.SpringMotion
 import com.miui.home.ui.Geometry
 import com.miui.home.ui.UnlockProjection
 import java.lang.ref.WeakReference
@@ -53,7 +55,10 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
     @Volatile private var enabled = systemAnimationEnabled()
     private var projection by mutableStateOf<UnlockProjection?>(null)
     private var remaining by mutableFloatStateOf(0f)
+    private var blurRemaining by mutableFloatStateOf(0f)
+    private var activeUnlockConfig by mutableStateOf(UnlockConfig.Default)
     private var animator: ValueAnimator? = null
+    private var blurAnimator: ValueAnimator? = null
     private val expirePause = Runnable { if (state == State.PAUSE_WAIT) state = State.IDLE }
     private val expireResume = Runnable { if (state == State.RESUME_WAIT) reset() }
 
@@ -135,9 +140,15 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
             val items = home.workspace.items.filter {
                 (it.inDock || it.onDesktop && it.cell.screen == page) && it.appKey()?.key !in hidden
             }
+            val unlockConfig = home.unlockConfig
+            activeUnlockConfig = unlockConfig
             projection = UnlockProjection(metrics, items, speed == "1", launcher.assistant.overlap,
-                launcher.window.decorView.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                launcher.window.decorView.layoutDirection == View.LAYOUT_DIRECTION_RTL, unlockConfig)
+        } else {
+            activeUnlockConfig = home.unlockConfig
         }
+        app.wallpaperMotion.prepareUnlock()
+        blurRemaining = if (activeUnlockConfig.withBlur) 1f else 0f
         main.removeCallbacks(expirePause)
         state = State.PREPARED
         remaining = 1f
@@ -165,20 +176,26 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
         main.removeCallbacks(expireResume)
         state = State.IDLE
         val camera = projection
+        val unlockConfig = activeUnlockConfig
+        val durationScale = app.state.value?.durationScale ?: 1f
+        app.wallpaperMotion.animateUnlockToHome()
+        startBlurAnimation(unlockConfig, durationScale)
         if (BuildConfig.DEBUG) Log.d(TAG, "play count=${camera?.size} pivot=${camera?.pivot} minDis=${camera?.minimum}")
         val animation = ValueAnimator.ofFloat(0f, 1f)
         animator = animation
-        animation.duration = camera?.durationMillis ?: 250L
+        animation.duration = ((camera?.durationMillis ?: 250L) * durationScale).toLong().coerceAtLeast(120L)
         animation.interpolator = LinearInterpolator()
         animation.addUpdateListener {
-            remaining = camera?.remaining(it.currentPlayTime / 1000f)
+            remaining = camera?.remaining(it.currentPlayTime / (1000f * durationScale.coerceAtLeast(.1f)))
                 ?: (.5 + .5 * cos(PI * it.animatedFraction)).toFloat()
         }
         animation.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
                 if (animator === animation) {
                     animator = null
-                    reset()
+                    projection = null
+                    remaining = 0f
+                    if (blurAnimator == null) blurRemaining = 0f
                     if (BuildConfig.DEBUG) Log.d(TAG, "end")
                 }
             }
@@ -186,7 +203,57 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
         animation.start()
     }
 
+    private fun startBlurAnimation(config: UnlockConfig, durationScale: Float) {
+        blurAnimator?.cancel()
+        blurAnimator = null
+        if (!config.withBlur) {
+            blurRemaining = 0f
+            return
+        }
+        val blurDuration = (1000f * config.blurTime * durationScale).toLong().coerceIn(120L, 3000L)
+        val spring = if (config.globalBlur) {
+            SpringMotion(
+                config.blurDamping.toDouble().coerceIn(.3, 2.0),
+                (.45 * config.blurTime * durationScale).coerceAtLeast(.08),
+            )
+        } else null
+        val anim = ValueAnimator.ofFloat(0f, 1f)
+        blurAnimator = anim
+        anim.duration = blurDuration
+        anim.interpolator = LinearInterpolator()
+        anim.addUpdateListener {
+            blurRemaining = if (spring != null) {
+                (1f - spring.progress(it.currentPlayTime / 1000f)).coerceIn(0f, 1f)
+            } else {
+                val f = it.animatedFraction
+                val eased = 1f - (1f - f) * (1f - f)
+                (1f - eased).coerceIn(0f, 1f)
+            }
+        }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (blurAnimator === animation) {
+                    blurAnimator = null
+                    blurRemaining = 0f
+                }
+            }
+        })
+        anim.start()
+    }
+
     val opacity get() = if (projection == null) 1f - remaining else 1f
+    val wallpaperBlurDp: Float
+        get() = if (activeUnlockConfig.wallpaperBlur && blurRemaining > .002f) {
+            42f * activeUnlockConfig.blurRadius * blurRemaining
+        } else 0f
+    val globalBlurProgress: Float
+        get() = if (activeUnlockConfig.globalBlur && blurRemaining > .002f) {
+            (blurRemaining * activeUnlockConfig.blurRadius).coerceIn(0f, 1f)
+        } else 0f
+    val globalDimAlpha: Float
+        get() = if (activeUnlockConfig.globalBlur && blurRemaining > .002f) {
+            (.22f * activeUnlockConfig.dimMul * blurRemaining).coerceIn(0f, .7f)
+        } else 0f
 
     fun project(layer: GraphicsLayerScope, id: Long, offsetY: Float = 0f) {
         val camera = projection ?: return
@@ -204,8 +271,12 @@ internal class UserPresentAnimation(private val launcher: Launcher) : DisplayMan
         val previous = animator
         animator = null
         previous?.cancel()
+        val previousBlur = blurAnimator
+        blurAnimator = null
+        previousBlur?.cancel()
         projection = null
         remaining = 0f
+        blurRemaining = 0f
     }
 
     fun destroy() {

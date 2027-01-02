@@ -1093,9 +1093,10 @@ class SwipeUpTransition(private val service: Service, private val showOverview: 
             }
             val island = statusTarget?.island == true
             val relativeHeight = if (home && statusTarget == null) rotation?.homeScreen?.height() ?: screen.height() else screen.height()
+            val curve = app.state.value?.animationCurve ?: com.miui.home.model.AnimationCurveConfig.Default
             val spring = TransitionMotion(!home, to.centerY() / relativeHeight,
                 overview = goal == Destination.OVERVIEW, island = island,
-                ios = iosRecents && (goal == Destination.OVERVIEW || fromTask), fromTask = fromTask)
+                ios = iosRecents && (goal == Destination.OVERVIEW || fromTask), fromTask = fromTask, curve = curve)
             val speed = app.state.value?.durationScale ?: 1f
             val source = carried ?: stopFollowing() ?: history.snapshot() ?: WindowSample(WindowPose.frame(current, corners, 1f), 1f)
             fun target(): WindowPose {

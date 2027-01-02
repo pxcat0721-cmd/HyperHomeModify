@@ -55,6 +55,60 @@ object Preference {
     const val RECENTS_CLEAR_BOTTOM = "recents_clear_bottom"
     const val RECENTS_HIDE_STATUS_BAR = "recents_hide_status_bar"
     const val RECENTS_HIDE_STATUS_INSTANT = "recents_hide_status_instant"
+    const val ANIM_GLOBAL_RATE = "anim_global_rate"
+    const val CURVE_OPEN_CLOSE_RATE = "curve_open_close_rate"
+    const val CURVE_OPEN_X_DAMPING = "curve_open_x_damping"
+    const val CURVE_OPEN_X_STIFFNESS = "curve_open_x_stiffness"
+    const val CURVE_OPEN_Y_DAMPING = "curve_open_y_damping"
+    const val CURVE_OPEN_Y_STIFFNESS = "curve_open_y_stiffness"
+    const val CURVE_OPEN_SCALE_DAMPING = "curve_open_scale_damping"
+    const val CURVE_OPEN_SCALE_STIFFNESS = "curve_open_scale_stiffness"
+    const val CURVE_CLOSE_X_START_DAMPING = "curve_close_x_start_damping"
+    const val CURVE_CLOSE_X_START_STIFFNESS = "curve_close_x_start_stiffness"
+    const val CURVE_CLOSE_Y_START_DAMPING = "curve_close_y_start_damping"
+    const val CURVE_CLOSE_Y_START_STIFFNESS = "curve_close_y_start_stiffness"
+    const val CURVE_CLOSE_SCALE_START_DAMPING = "curve_close_scale_start_damping"
+    const val CURVE_CLOSE_SCALE_START_STIFFNESS = "curve_close_scale_start_stiffness"
+    const val CURVE_CLOSE_X_END_DAMPING = "curve_close_x_end_damping"
+    const val CURVE_CLOSE_X_END_STIFFNESS = "curve_close_x_end_stiffness"
+    const val CURVE_CLOSE_Y_END_DAMPING = "curve_close_y_end_damping"
+    const val CURVE_CLOSE_Y_END_STIFFNESS = "curve_close_y_end_stiffness"
+    const val CURVE_CLOSE_SCALE_END_DAMPING = "curve_close_scale_end_damping"
+    const val CURVE_CLOSE_SCALE_END_STIFFNESS = "curve_close_scale_end_stiffness"
+    const val WALLPAPER_ZOOM_DISABLE = "wallpaper_zoom_disable"
+    const val WALLPAPER_ZOOM_FOLDER = "wallpaper_zoom_folder"
+    const val WALLPAPER_ZOOM_SHORTCUT = "wallpaper_zoom_shortcut"
+    const val WALLPAPER_ZOOM_UNLOCK = "wallpaper_zoom_unlock"
+    const val WALLPAPER_ZOOM_APP_MUL = "wallpaper_zoom_app_mul"
+    const val WALLPAPER_ZOOM_RECENT_MUL = "wallpaper_zoom_recent_mul"
+    const val WALLPAPER_ZOOM_TIME = "wallpaper_zoom_time"
+    const val WALLPAPER_ZOOM_DAMPING = "wallpaper_zoom_damping"
+    const val WALLPAPER_ZOOM_FOLDER_MUL = "wallpaper_zoom_folder_mul"
+    const val WALLPAPER_ZOOM_FOLDER_TIME = "wallpaper_zoom_folder_time"
+    const val WALLPAPER_ZOOM_FOLDER_DAMPING = "wallpaper_zoom_folder_damping"
+    const val WALLPAPER_ZOOM_UNLOCK_MUL = "wallpaper_zoom_unlock_mul"
+    const val WALLPAPER_ZOOM_UNLOCK_TIME = "wallpaper_zoom_unlock_time"
+    const val WALLPAPER_ZOOM_UNLOCK_DAMPING = "wallpaper_zoom_unlock_damping"
+    const val UNLOCK_STYLE = "unlock_style"
+    const val UNLOCK_RATE = "unlock_rate"
+    const val UNLOCK_OFFSET_X = "unlock_offset_x"
+    const val UNLOCK_OFFSET_Y = "unlock_offset_y"
+    const val UNLOCK_OFFSET_Z = "unlock_offset_z"
+    const val UNLOCK_SCALE = "unlock_scale"
+    const val UNLOCK_DAMPING = "unlock_damping"
+    const val UNLOCK_STIFFNESS = "unlock_stiffness"
+    const val UNLOCK_ICON_BLUR = "unlock_icon_blur"
+    const val UNLOCK_WITH_BLUR = "unlock_with_blur"
+    const val UNLOCK_BLUR_STYLE = "unlock_blur_style"
+    const val UNLOCK_BLUR_RADIUS = "unlock_blur_radius"
+    const val UNLOCK_BLUR_TIME = "unlock_blur_time"
+    const val UNLOCK_BLUR_DAMPING = "unlock_blur_damping"
+    const val UNLOCK_DIM_MUL = "unlock_dim_mul"
+    const val TOUCH_DISABLE_ICON_SCALE = "touch_disable_icon_scale"
+    const val TOUCH_DISABLE_ICON_MASK = "touch_disable_icon_mask"
+    const val TOUCH_DISABLE_FOLDER_SCALE = "touch_disable_folder_scale"
+    const val TOUCH_DISABLE_FOLDER_MASK = "touch_disable_folder_mask"
+    const val TOUCH_THIRD_PARTY_MASK_FIX = "touch_third_party_mask_fix"
     const val DRAWER_COLOR = "drawer_color"
     const val DRAWER_ALPHA = "drawer_alpha"
     const val DRAWER_CATEGORIES = "drawer_categories"
@@ -95,6 +149,8 @@ object Preference {
         LAYOUT_DARK_MODE to listOf("system", "light", "dark"),
         DRAWER_COLOR to listOf("system", "light", "dark"),
         DRAWER_SCROLL to listOf("bar", "letters"),
+        UNLOCK_STYLE to listOf("default", "fly_bounce", "pop_out", "float_out"),
+        UNLOCK_BLUR_STYLE to listOf("wallpaper", "global"),
     )
     val toggles = mapOf(
         LOCK to false, FILL to true, DOUBLE_TAP to false, ASSISTANT to true,
@@ -106,6 +162,12 @@ object Preference {
         RECENTS_CARD_BLUR to false, RECENTS_FLAT_SWIPE to false, RECENTS_FREE_SCROLL to false,
         RECENTS_CENTER_FIRST to false, RECENTS_TITLE_CENTER to false, RECENTS_HIDE_CLEAR to false,
         RECENTS_HIDE_STATUS_BAR to true, RECENTS_HIDE_STATUS_INSTANT to false,
+        WALLPAPER_ZOOM_DISABLE to false, WALLPAPER_ZOOM_FOLDER to false,
+        WALLPAPER_ZOOM_SHORTCUT to false, WALLPAPER_ZOOM_UNLOCK to false,
+        UNLOCK_WITH_BLUR to false,
+        TOUCH_DISABLE_ICON_SCALE to false, TOUCH_DISABLE_ICON_MASK to false,
+        TOUCH_DISABLE_FOLDER_SCALE to false, TOUCH_DISABLE_FOLDER_MASK to false,
+        TOUCH_THIRD_PARTY_MASK_FIX to false,
     )
 
     val floatRanges: Map<String, Pair<ClosedFloatingPointRange<Float>, Float>> = mapOf(
@@ -131,6 +193,48 @@ object Preference {
         RECENTS_CARD_OFFSET_Y to (-80f..80f to 0f),
         RECENTS_CLEAR_ALPHA to (.10f..1f to 1f),
         RECENTS_CLEAR_BOTTOM to (0f..80f to 16f),
+        ANIM_GLOBAL_RATE to (20f..250f to 100f),
+        CURVE_OPEN_CLOSE_RATE to (20f..250f to 100f),
+        CURVE_OPEN_X_DAMPING to (10f..300f to 100f),
+        CURVE_OPEN_X_STIFFNESS to (10f..300f to 100f),
+        CURVE_OPEN_Y_DAMPING to (10f..300f to 100f),
+        CURVE_OPEN_Y_STIFFNESS to (10f..300f to 100f),
+        CURVE_OPEN_SCALE_DAMPING to (10f..300f to 100f),
+        CURVE_OPEN_SCALE_STIFFNESS to (10f..300f to 100f),
+        CURVE_CLOSE_X_START_DAMPING to (10f..300f to 100f),
+        CURVE_CLOSE_X_START_STIFFNESS to (10f..300f to 100f),
+        CURVE_CLOSE_Y_START_DAMPING to (10f..300f to 100f),
+        CURVE_CLOSE_Y_START_STIFFNESS to (10f..300f to 100f),
+        CURVE_CLOSE_SCALE_START_DAMPING to (10f..300f to 100f),
+        CURVE_CLOSE_SCALE_START_STIFFNESS to (10f..300f to 100f),
+        CURVE_CLOSE_X_END_DAMPING to (10f..300f to 100f),
+        CURVE_CLOSE_X_END_STIFFNESS to (10f..300f to 100f),
+        CURVE_CLOSE_Y_END_DAMPING to (10f..300f to 100f),
+        CURVE_CLOSE_Y_END_STIFFNESS to (10f..300f to 100f),
+        CURVE_CLOSE_SCALE_END_DAMPING to (10f..300f to 100f),
+        CURVE_CLOSE_SCALE_END_STIFFNESS to (10f..300f to 100f),
+        WALLPAPER_ZOOM_APP_MUL to (0f..200f to 100f),
+        WALLPAPER_ZOOM_RECENT_MUL to (0f..250f to 100f),
+        WALLPAPER_ZOOM_TIME to (20f..250f to 100f),
+        WALLPAPER_ZOOM_DAMPING to (30f..200f to 100f),
+        WALLPAPER_ZOOM_FOLDER_MUL to (0f..300f to 100f),
+        WALLPAPER_ZOOM_FOLDER_TIME to (20f..250f to 100f),
+        WALLPAPER_ZOOM_FOLDER_DAMPING to (30f..200f to 100f),
+        WALLPAPER_ZOOM_UNLOCK_MUL to (0f..300f to 100f),
+        WALLPAPER_ZOOM_UNLOCK_TIME to (20f..250f to 100f),
+        WALLPAPER_ZOOM_UNLOCK_DAMPING to (30f..200f to 100f),
+        UNLOCK_RATE to (20f..250f to 100f),
+        UNLOCK_OFFSET_X to (-300f..300f to 0f),
+        UNLOCK_OFFSET_Y to (-300f..300f to 0f),
+        UNLOCK_OFFSET_Z to (-300f..300f to 0f),
+        UNLOCK_SCALE to (1f..200f to 100f),
+        UNLOCK_DAMPING to (30f..200f to 100f),
+        UNLOCK_STIFFNESS to (20f..200f to 100f),
+        UNLOCK_ICON_BLUR to (0f..100f to 40f),
+        UNLOCK_BLUR_RADIUS to (0f..200f to 100f),
+        UNLOCK_BLUR_TIME to (20f..250f to 100f),
+        UNLOCK_BLUR_DAMPING to (30f..200f to 90f),
+        UNLOCK_DIM_MUL to (0f..200f to 90f),
     )
 
     const val DOCK_HEIGHT_MIN = 56f
@@ -315,11 +419,35 @@ data class HomeState(
         return defaultScale + (progress.coerceIn(0f, 1f) * 2f - 1f) * span
     }
 
+    val animationCurve: AnimationCurveConfig get() = readAnimationCurve()
+    val wallpaperZoom: WallpaperZoomConfig get() = readWallpaperZoom()
+    val unlockConfig: UnlockConfig get() = readUnlockConfig()
+    val iconTouch: IconTouchConfig get() = readIconTouchConfig()
+
     val hidden by lazy(LazyThreadSafetyMode.PUBLICATION) { entries(Preference.HIDDEN) }
     val durationScale get() = when (get(Preference.SPEED)) {
         "1" -> .86f
         "2" -> .75f
         else -> 1f
+    } * animationCurve.globalRateFactor
+
+    fun applyAnimationCurve(curve: AnimationCurveConfig): HomeState =
+        copy(preferences = preferences + curve.toPreferenceMap())
+
+    fun applyUnlockStyle(style: String): HomeState {
+        if (style !in Preference.choices.getValue(Preference.UNLOCK_STYLE)) return this
+        val preset = UnlockConfig.presetFor(style)
+        return copy(
+            preferences = preferences + mapOf(
+                Preference.UNLOCK_STYLE to style,
+                Preference.UNLOCK_OFFSET_X to preset.offsetX.toFloat().toString(),
+                Preference.UNLOCK_OFFSET_Y to preset.offsetY.toFloat().toString(),
+                Preference.UNLOCK_OFFSET_Z to preset.offsetZ.toFloat().toString(),
+                Preference.UNLOCK_SCALE to preset.scalePercent.toFloat().toString(),
+                Preference.UNLOCK_DAMPING to preset.dampingPercent.toFloat().toString(),
+                Preference.UNLOCK_STIFFNESS to preset.stiffnessPercent.toFloat().toString(),
+            ),
+        )
     }
 
     fun get(key: String): String {

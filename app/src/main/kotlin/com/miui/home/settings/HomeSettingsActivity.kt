@@ -65,6 +65,9 @@ class SearchSettingsActivity : SettingsScreen(R.string.search_settings)
 class LauncherPersonalAssistantSettingActivity : SettingsScreen(R.string.home_switch_personal_assistant)
 class DockSettingsActivity : SettingsScreen(R.string.dock_bar)
 class CustomLayoutSettingsActivity : SettingsScreen(R.string.custom_layout)
+class AnimationCurveSettingsActivity : SettingsScreen(R.string.animation_curve_settings)
+class WallpaperZoomSettingsActivity : SettingsScreen(R.string.wallpaper_zoom_settings)
+class UnlockTouchSettingsActivity : SettingsScreen(R.string.unlock_touch_settings)
 class AllAppsSettingsActivity : SettingsScreen(R.string.mode)
 class AllHideAppActivity : SettingsScreen(R.string.hidden_apps)
 class AllDeleteAppActivity : SettingsScreen(R.string.restore_apps)
@@ -213,6 +216,9 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                 R.string.home_switch_personal_assistant -> personalAssistantSettings(state)
                 R.string.dock_bar -> item { DockSettings(state, catalog) }
                 R.string.custom_layout -> layoutSettings(state, singleLineMargin)
+                R.string.animation_curve_settings -> animationCurveSettings(state, singleLineMargin)
+                R.string.wallpaper_zoom_settings -> wallpaperZoomSettings(state, singleLineMargin)
+                R.string.unlock_touch_settings -> unlockTouchSettings(state, singleLineMargin)
                 R.string.icon_style -> {
                     if (!tablet || iconColors == null) item { IconStyle(state, catalog) }
                     if (iconColors != null) settingsCard { iconColors.Preference() }
@@ -306,6 +312,15 @@ abstract class SettingsScreen(private val titleId: Int) : ComponentActivity() {
                     route(SearchSettingsActivity::class.java)
                 }
                 Choice(state, Preference.SPEED, R.string.speed)
+                PreferenceRow(stringResource(R.string.animation_curve_settings)) {
+                    route(AnimationCurveSettingsActivity::class.java)
+                }
+                PreferenceRow(stringResource(R.string.wallpaper_zoom_settings)) {
+                    route(WallpaperZoomSettingsActivity::class.java)
+                }
+                PreferenceRow(stringResource(R.string.unlock_touch_settings)) {
+                    route(UnlockTouchSettingsActivity::class.java)
+                }
             }
             ToggleSetting(state, Preference.DOUBLE_TAP, R.string.double_tap, singleLineMargin)
         }

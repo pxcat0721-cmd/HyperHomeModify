@@ -294,14 +294,17 @@ private fun ThemeSurface(
 
 @Composable
 internal fun Modifier.shortcutPress(ui: Interactions, item: Item): Modifier {
+    val touch = ui.launcherState.iconTouch
     val pressed by remember(ui, item.id) { derivedStateOf { ui.pressedId == item.id } }
-    val amount = animateFloatAsState(if (pressed) .90f else 1f, spring(.86f, 760f), label = "Shortcut press")
+    val targetScale = if (pressed && !touch.disableIconScale) .90f else 1f
+    val amount = animateFloatAsState(targetScale, spring(.86f, 760f), label = "Shortcut press")
     val mask = remember { ColorFilter.tint(Color(0x2E000000), BlendMode.SrcAtop) }
+    val showMask = pressed && !touch.disableIconMask
     return graphicsLayer {
         scaleX = amount.value
         scaleY = scaleX
-        if (pressed) outsets = LayerOutsets(8.dp)
-        colorFilter = if (pressed) mask else null
+        if (pressed && (!touch.disableIconScale || showMask)) outsets = LayerOutsets(8.dp)
+        colorFilter = if (showMask) mask else null
     }.clickable(interactionSource = null, indication = null) { ui.open(item) }
 }
 

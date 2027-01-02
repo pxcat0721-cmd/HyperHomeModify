@@ -173,6 +173,25 @@ private fun WorkspaceSurface(
     val folder = space.items.firstOrNull { it.id == ui.folderId && it.isFolder }
     var presentedFolder by remember { mutableStateOf<Item?>(null) }
     val folderMotion = remember { FolderMotion() }
+    LaunchedEffect(folder?.id, state.wallpaperZoom.folderZoom, state.wallpaperZoom.disabled) {
+        if (activity.primary && (folder != null || presentedFolder != null || state.wallpaperZoom.disabled)) {
+            ui.home.wallpaperMotion.animateFolder(folder != null)
+        }
+    }
+    var menuZoomed by remember { mutableStateOf(false) }
+    LaunchedEffect(ui.menu != null, folder != null, state.wallpaperZoom.shortcutZoom, state.wallpaperZoom.disabled) {
+        if (!activity.primary) return@LaunchedEffect
+        val open = ui.menu != null
+        if (open) {
+            if (state.wallpaperZoom.shortcutZoom && !state.wallpaperZoom.disabled && folder == null) {
+                menuZoomed = true
+                ui.home.wallpaperMotion.animateShortcut(open = true, folderOpen = false)
+            }
+        } else if (menuZoomed) {
+            menuZoomed = false
+            ui.home.wallpaperMotion.animateShortcut(open = false, folderOpen = folder != null)
+        }
+    }
     LaunchedEffect(folder?.id) {
         if (folder != null) {
             presentedFolder = folder
@@ -268,7 +287,9 @@ private fun WorkspaceSurface(
             overview.inline || overview.drag != null || (iosRecents && overview.deckHome != null) || overviewProgress > .003f
         }
     }
-    val backgroundBlur = { maxOf(layer.blur, overviewProgress.coerceIn(0f, 1f)) }
+    val backgroundBlur = {
+        maxOf(layer.blur, overviewProgress.coerceIn(0f, 1f), activity.userPresent?.globalBlurProgress ?: 0f)
+    }
     val overviewDock = metrics.tablet && (state.laptop ||
         !ui.home.navigationActions.options.collectAsStateWithLifecycle().value.buttons)
     val stackBlur = { stackPanel?.frame?.background ?: 0f }
@@ -276,7 +297,9 @@ private fun WorkspaceSurface(
     val menuEffect = { maxOf(menuBlur, if (automatic) ui.drawerProgress else 0f).coerceIn(0f, 1f) }
     val foregroundBlur = { maxOf(folderMotion.backdrop, menuEffect()) }
     val blur by remember(layer, ui, automatic) {
-        derivedStateOf { foregroundBlur() > .002f || backgroundBlur() > .002f }
+        derivedStateOf {
+            foregroundBlur() > .002f || backgroundBlur() > .002f || (activity.userPresent?.wallpaperBlurDp ?: 0f) > .05f
+        }
     }
     LaunchedEffect(ui.panel, ui.drawerTracking) {
         if (ui.drawerTracking) return@LaunchedEffect
@@ -527,7 +550,8 @@ private fun WorkspaceSurface(
     val wallpaperRadius = {
         val menu = if (ui.menuAnchor != null) 18f else 46f
         val overlayBlur = maxOf(60f * maxOf(folderFallback(), stackBlur()), menu * menuEffect())
-        maxOf(restingBlur, overlayBlur, if (sceneBlur) 0f else 42f * backgroundBlur())
+        val unlockWallpaperBlur = activity.userPresent?.wallpaperBlurDp ?: 0f
+        maxOf(restingBlur, overlayBlur, unlockWallpaperBlur, if (sceneBlur) 0f else 42f * backgroundBlur())
     }
     if (wallpaper != null && !ui.home.wallpaperMotion.scrolling) {
         WallpaperSample(wallpaper, wallpaperRadius, { folderFilter && folderMotion.backdrop > 0f }) {
@@ -732,6 +756,10 @@ private fun WorkspaceSurface(
         else Spacer(Modifier.fillMaxSize().drawBehind {
             val shade = layer.blur * (1f - overviewProgress.coerceIn(0f, 1f))
             if (shade > 0f) drawRect(Color.Black.copy(alpha = .18f * shade))
+        })
+        Spacer(Modifier.fillMaxSize().drawBehind {
+            val unlockDim = activity.userPresent?.globalDimAlpha ?: 0f
+            if (unlockDim > 0f) drawRect(Color.Black.copy(alpha = unlockDim))
         })
         layer.IconOverlay(catalog, iconSize)
         if (showTasks) {

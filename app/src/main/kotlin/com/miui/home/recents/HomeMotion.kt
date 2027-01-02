@@ -182,12 +182,13 @@ class HomeMotion {
 
     /** The old icon now lives inside the scaled, blurred workspace. Keep its screen-space velocity. */
     internal fun finishIcon(token: Any, sample: WindowSample, icon: WindowPose, screen: Rect,
-        target: HomeTransitions.IconTarget?, durationScale: Float) {
+        target: HomeTransitions.IconTarget?, durationScale: Float,
+        curve: com.miui.home.model.AnimationCurveConfig = com.miui.home.model.AnimationCurveConfig.Default) {
         val layer = layers.firstOrNull { it.token === token } ?: return
         if (layer.pkg == null || layer.task) return clear(token)
         val cx = screen.exactCenterX()
         val cy = screen.exactCenterY()
-        val motion = TransitionMotion(false, (icon.y - screen.top) / screen.height())
+        val motion = TransitionMotion(false, (icon.y - screen.top) / screen.height(), curve = curve)
         val animation = ValueAnimator.ofFloat(0f, motion.duration)
         val returning = ReturnIcon(cx, cy, target, animation)
         val local = sample.scaledAround(cx, cy, 1f / scale, -scene.scaleVelocity / (scale * scale * speed))
@@ -329,6 +330,8 @@ class HomeMotion {
 
     @Composable
     fun IconOverlay(catalog: Catalog, size: Dp) {
+        val homeState by LocalContext.current.home.state.collectAsState()
+        val maskFix = homeState?.iconTouch?.thirdPartyMaskFix == true
         for (layer in layers) {
             if (layer.surfaceIcon || layer.returning != null) continue
             val widget = layer.widget
@@ -369,7 +372,8 @@ class HomeMotion {
                                 val srcW = image.width.toFloat().coerceAtLeast(1f)
                                 val srcH = image.height.toFloat().coerceAtLeast(1f)
                                 // Center-crop to match SurfaceAnimation.drag without edge-color smearing.
-                                val cover = maxOf(bounds.width / srcW, bounds.height / srcH)
+                                // Third-party icon mask compensation slightly overscales to cover transparent icon corners.
+                                val cover = maxOf(bounds.width / srcW, bounds.height / srcH) * if (maskFix) 1.08f else 1f
                                 val drawW = srcW * cover
                                 val drawH = srcH * cover
                                 val left = (bounds.width - drawW) * .5f

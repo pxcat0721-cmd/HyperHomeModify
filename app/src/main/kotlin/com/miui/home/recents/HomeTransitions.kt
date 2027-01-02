@@ -470,8 +470,9 @@ class HomeTransitions(private val app: HomeApplication) {
                 desktop = home
                 active[token] = this
                 val iosDeck = fromTask && !app.isLauncherTablet() && app.state.value?.iosRecents == true
+                val curve = app.state.value?.animationCurve ?: com.miui.home.model.AnimationCurveConfig.Default
                 val spring = TransitionMotion(opening, (icon?.exactCenterY() ?: homeScreen.exactCenterY()) / homeScreen.height(),
-                    ios = iosDeck, fromTask = fromTask)
+                    ios = iosDeck, fromTask = fromTask, curve = curve)
                 val speed = app.state.value?.durationScale ?: 1f
                 val tx = SurfaceControl.Transaction()
                 transaction = tx
@@ -571,7 +572,8 @@ class HomeTransitions(private val app: HomeApplication) {
                 val local = destinationIcon?.translated(homeFrame.pose, inverse = true) ?: homeFrame.pose
                 motion.finishIcon(this, homeFrame.copy(pose = local), rotation?.toHome(icon) ?: icon,
                     rotation?.homeScreen ?: window.bounds, destinationIcon,
-                    app.state.value?.durationScale ?: 1f)
+                    app.state.value?.durationScale ?: 1f,
+                    app.state.value?.animationCurve ?: com.miui.home.model.AnimationCurveConfig.Default)
             }
             if (window != null && tx != null) runCatching {
                 val leash = window.leash
